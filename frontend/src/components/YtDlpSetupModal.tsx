@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { useAdminStore } from '../stores/adminStore';
 
 interface YtDlpStatus {
@@ -16,37 +16,149 @@ interface YtDlpStatus {
 }
 
 const RELEASES_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest';
+const INSTALL_WIKI_URL = 'https://github.com/yt-dlp/yt-dlp/wiki/Installation';
+const EJS_WIKI_URL = 'https://github.com/yt-dlp/yt-dlp/wiki/EJS';
+const FFMPEG_URL = 'https://ffmpeg.org/download.html';
+const DENO_URL = 'https://docs.deno.com/runtime/getting_started/installation/';
+
+interface CommandGroup {
+  label: string;
+  commands: string[];
+  note?: string;
+}
+
+// Recommended install per OS. These override the backend-supplied command where
+// we know better (e.g. Debian's apt yt-dlp is years out of date). First entry is
+// the recommended route; the rest are alternatives.
+const INSTALL_COMMANDS: Record<string, CommandGroup[]> = {
+  darwin: [
+    { label: 'Homebrew (recommended)', commands: ['brew install yt-dlp ffmpeg deno'] },
+    {
+      label: 'MacPorts',
+      commands: ['sudo port install yt-dlp ffmpeg', 'curl -fsSL https://deno.land/install.sh | sh'],
+    },
+    {
+      label: 'Standalone binary',
+      commands: ['curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o /usr/local/bin/yt-dlp && chmod a+rx /usr/local/bin/yt-dlp'],
+      note: 'You still need ffmpeg and deno (see below).',
+    },
+  ],
+  linux: [
+    {
+      label: 'pipx (recommended on Debian/Ubuntu)',
+      commands: ['sudo apt install ffmpeg pipx', 'pipx install "yt-dlp[default]" && pipx ensurepath'],
+      note: 'Do not use "apt install yt-dlp": Debian/Ubuntu ship versions from 2023-2025 that fail with HTTP 403. The [default] extra includes the yt-dlp-ejs challenge scripts.',
+    },
+    {
+      label: 'Standalone binary (self-updates with yt-dlp -U)',
+      commands: ['sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && sudo chmod a+rx /usr/local/bin/yt-dlp'],
+    },
+    { label: 'Fedora / Arch', commands: ['sudo dnf install yt-dlp ffmpeg', 'sudo pacman -S yt-dlp ffmpeg'] },
+  ],
+  windows: [
+    { label: 'winget (recommended, built into Windows 10/11)', commands: ['winget install yt-dlp.yt-dlp Gyan.FFmpeg DenoLand.Deno'] },
+    { label: 'Scoop', commands: ['scoop install yt-dlp ffmpeg deno'] },
+    { label: 'Chocolatey', commands: ['choco install yt-dlp ffmpeg deno'] },
+    {
+      label: 'Manual',
+      commands: ['Download yt-dlp.exe from the latest release; put it with ffmpeg.exe, ffprobe.exe and deno.exe in one folder on PATH'],
+    },
+  ],
+};
+
+// ffmpeg (merges video+audio) and a JavaScript runtime (solves YouTube's
+// signature challenges) are required by current yt-dlp. Deno is the runtime
+// yt-dlp recommends and enables by default; Node 22+ also works.
+const DEPENDENCY_COMMANDS: Record<string, CommandGroup[]> = {
+  darwin: [
+    { label: 'ffmpeg + Deno via Homebrew', commands: ['brew install ffmpeg deno'] },
+  ],
+  linux: [
+    { label: 'ffmpeg via apt', commands: ['sudo apt install ffmpeg'] },
+    {
+      label: 'Deno (recommended runtime)',
+      commands: ['curl -fsSL https://deno.land/install.sh | sh'],
+      note: 'Open a new terminal afterwards. "apt install nodejs" gives Node 18/20 which yt-dlp does not support (needs 22+); if you prefer Node, use the NodeSource Node 22 repo and add "--js-runtimes node" to your yt-dlp config.',
+    },
+  ],
+  windows: [
+    { label: 'ffmpeg + Deno via winget', commands: ['winget install Gyan.FFmpeg DenoLand.Deno'] },
+    { label: 'Scoop / Chocolatey', commands: ['scoop install ffmpeg deno', 'choco install ffmpeg deno'] },
+  ],
+};
+
+const DEFAULT_DEPENDENCY_COMMANDS: CommandGroup[] = [
+  { label: 'ffmpeg', commands: ['Install the ffmpeg binary from ffmpeg.org (not the Python package)'] },
+  { label: 'Deno', commands: ['curl -fsSL https://deno.land/install.sh | sh'] },
+];
+
+const VERIFY_COMMANDS: { cmd: string; expect: string }[] = [
+  { cmd: 'yt-dlp --version', expect: 'a date like 2026.12.12, within the last ~90 days' },
+  { cmd: 'ffmpeg -version', expect: 'any recent version' },
+  { cmd: 'deno --version', expect: '2.3 or newer (or node --version: 22 or newer)' },
+];
 
 // Update commands per install method. Users often have a different method than
 // the one we'd suggest for a fresh install, so list them all.
-const UPDATE_COMMANDS: Record<string, { label: string; commands: string[]; note?: string }[]> = {
+const UPDATE_COMMANDS: Record<string, CommandGroup[]> = {
   darwin: [
     { label: 'Homebrew', commands: ['brew upgrade yt-dlp'] },
     { label: 'MacPorts', commands: ['sudo port selfupdate && sudo port upgrade yt-dlp'] },
-    { label: 'pip / pipx', commands: ['pip install -U yt-dlp', 'pipx upgrade yt-dlp'] },
-    { label: 'Standalone binary', commands: ['yt-dlp -U'] },
+    { label: 'pipx', commands: ['pipx upgrade yt-dlp'] },
+    { label: 'Standalone binary only', commands: ['yt-dlp -U'], note: 'The built-in updater does nothing for package-manager installs.' },
   ],
   linux: [
     {
       label: 'pipx (recommended)',
       commands: ['pipx upgrade yt-dlp'],
-      note: 'Debian/Ubuntu apt packages lag far behind upstream — prefer pipx or the GitHub release binary.',
+      note: 'Debian/Ubuntu apt packages lag far behind upstream: prefer pipx or the GitHub release binary.',
     },
-    { label: 'pip', commands: ['pip install -U yt-dlp'] },
-    { label: 'Standalone binary', commands: ['yt-dlp -U'] },
+    { label: 'Standalone binary only', commands: ['yt-dlp -U'], note: 'The built-in updater does nothing for package-manager installs.' },
+    { label: 'Fedora / Arch', commands: ['sudo dnf upgrade yt-dlp', 'sudo pacman -Syu yt-dlp'] },
   ],
   windows: [
-    { label: 'winget', commands: ['winget upgrade yt-dlp'] },
-    { label: 'Chocolatey', commands: ['choco upgrade yt-dlp'] },
-    { label: 'pip / pipx', commands: ['pip install -U yt-dlp', 'pipx upgrade yt-dlp'] },
-    { label: 'Standalone binary', commands: ['yt-dlp -U'] },
+    { label: 'winget', commands: ['winget upgrade yt-dlp.yt-dlp'] },
+    { label: 'Scoop / Chocolatey', commands: ['scoop update yt-dlp', 'choco upgrade yt-dlp'] },
+    { label: 'Standalone yt-dlp.exe only', commands: ['yt-dlp -U'], note: 'The built-in updater does nothing for package-manager installs.' },
   ],
 };
 
-const DEFAULT_UPDATE_COMMANDS = [
-  { label: 'pip / pipx', commands: ['pip install -U yt-dlp', 'pipx upgrade yt-dlp'] },
-  { label: 'Standalone binary', commands: ['yt-dlp -U'] },
+const DEFAULT_UPDATE_COMMANDS: CommandGroup[] = [
+  { label: 'pipx', commands: ['pipx upgrade yt-dlp'] },
+  { label: 'Standalone binary only', commands: ['yt-dlp -U'] },
 ];
+
+function CommandList({ groups }: { groups: CommandGroup[] }) {
+  return (
+    <div className="space-y-2">
+      {groups.map((m) => (
+        <div key={m.label} className="bg-matte-black rounded-xl p-3">
+          <span className="text-gray-400 text-xs">{m.label}</span>
+          {m.commands.map((c) => (
+            <code key={c} className="text-yellow-neon font-mono text-sm block mt-1 break-all">{c}</code>
+          ))}
+          {m.note && <p className="text-gray-500 text-xs mt-2">{m.note}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-1.5 text-blue-400 text-sm hover:underline"
+    >
+      {children}
+      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+      </svg>
+    </a>
+  );
+}
 
 interface YtDlpSetupModalProps {
   isOpen: boolean;
@@ -96,9 +208,15 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
     }
   }, [isOpen]);
 
+  // Prefer our curated per-OS recommendation; fall back to what the backend sent.
+  const recommended = status ? INSTALL_COMMANDS[status.platform]?.[0] : undefined;
+  const installMethod = recommended ? recommended.label : status?.install_method ?? '';
+  const installCommand = recommended ? recommended.commands.join('\n') : status?.install_command ?? '';
+  const alternatives = status ? (INSTALL_COMMANDS[status.platform] ?? []).slice(1) : [];
+
   const copyCommand = async () => {
-    if (status?.install_command) {
-      await navigator.clipboard.writeText(status.install_command);
+    if (installCommand) {
+      await navigator.clipboard.writeText(installCommand);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
@@ -109,7 +227,7 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="relative bg-matte-gray rounded-2xl w-full max-w-lg overflow-hidden flex flex-col animate-slide-up">
+      <div className="relative bg-matte-gray rounded-2xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col animate-slide-up">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-3">
@@ -206,7 +324,7 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
                 <div className="bg-matte-black rounded-xl p-4">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-gray-400 text-sm">
-                      Install via {status.install_method}
+                      Install via {installMethod}
                     </span>
                     <button
                       onClick={copyCommand}
@@ -229,32 +347,71 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
                       )}
                     </button>
                   </div>
-                  <code className="text-yellow-neon font-mono text-sm block">
-                    {status.install_command}
+                  <code className="text-yellow-neon font-mono text-sm block whitespace-pre-line break-all">
+                    {installCommand}
                   </code>
+                  {recommended?.note && (
+                    <p className="text-gray-500 text-xs mt-2">{recommended.note}</p>
+                  )}
                 </div>
 
-                {/* Alternative Note */}
-                {status.alternative_note && (
+                {/* Alternatives */}
+                {alternatives.length > 0 && (
+                  <div className="mt-3">
+                    <p className="text-gray-400 text-xs mb-2">Alternatives</p>
+                    <CommandList groups={alternatives} />
+                  </div>
+                )}
+
+                {/* Alternative Note from backend (only when we have no curated list) */}
+                {!recommended && status.alternative_note && (
                   <p className="text-gray-400 text-sm mt-3">
                     {status.alternative_note}
                   </p>
                 )}
+
+                <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
+                  <ExternalLink href={INSTALL_WIKI_URL}>yt-dlp installation wiki</ExternalLink>
+                  <ExternalLink href={RELEASES_URL}>Latest release</ExternalLink>
+                </div>
               </div>
 
-              {/* Download Link */}
-              <div>
-                <a
-                  href={status.download_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-blue-500/20 text-blue-400 rounded-lg text-sm font-medium hover:bg-blue-500/30 transition-colors"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                  </svg>
-                  yt-dlp on GitHub
-                </a>
+              {/* Dependencies: ffmpeg + JS runtime */}
+              <div className="border-t border-white/10 pt-4">
+                <h3 className="text-lg font-semibold text-yellow-neon mb-2">Also needed: ffmpeg + a JavaScript runtime</h3>
+                <p className="text-gray-300 text-sm leading-relaxed mb-3">
+                  yt-dlp downloads video and audio separately and needs <span className="font-mono">ffmpeg</span> to
+                  merge them into one MP4. It also runs small scripts to solve YouTube's signature challenges, which
+                  needs a JavaScript runtime: <span className="font-mono">deno</span> (recommended, used automatically)
+                  or Node 22+. Without them some or all downloads fail with HTTP 403 or a merging error.
+                  The recommended install command above already includes both; otherwise:
+                </p>
+                <CommandList groups={DEPENDENCY_COMMANDS[status.platform] || DEFAULT_DEPENDENCY_COMMANDS} />
+                <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3">
+                  <ExternalLink href={EJS_WIKI_URL}>Why yt-dlp needs a JS runtime</ExternalLink>
+                  <ExternalLink href={FFMPEG_URL}>ffmpeg downloads</ExternalLink>
+                  <ExternalLink href={DENO_URL}>Deno install</ExternalLink>
+                </div>
+              </div>
+
+              {/* Verify */}
+              <div className="border-t border-white/10 pt-4">
+                <h3 className="text-lg font-semibold text-yellow-neon mb-2">Verify it works</h3>
+                <p className="text-gray-300 text-sm leading-relaxed mb-3">
+                  Open a new terminal and run each command:
+                </p>
+                <div className="bg-matte-black rounded-xl p-3 space-y-2">
+                  {VERIFY_COMMANDS.map((v) => (
+                    <div key={v.cmd}>
+                      <code className="text-yellow-neon font-mono text-sm block">{v.cmd}</code>
+                      <p className="text-gray-500 text-xs">expect: {v.expect}</p>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-gray-400 text-xs mt-3 leading-relaxed">
+                  Then press <span className="text-gray-300">Check Again</span> below. A green banner with a recent
+                  version means SongMartyn can run yt-dlp; the Diagnostics tab shows the same status after Refresh.
+                </p>
               </div>
 
               {/* Keep yt-dlp updated */}
@@ -276,24 +433,33 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
                     </div>
                   ))}
                 </div>
-                <a
-                  href={RELEASES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 mt-3 text-blue-400 text-sm hover:underline"
-                >
-                  Latest release binary on GitHub
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                  </svg>
-                </a>
-                <p className="text-gray-400 text-xs mt-3 leading-relaxed">
-                  <span className="text-gray-300">yt-dlp installed but "not found"?</span> Apps launched from Finder or a desktop
-                  shortcut don't see Homebrew/MacPorts/pipx PATH entries. Set{' '}
-                  <code className="font-mono text-yellow-neon">YTDLP_PATH</code> in the SongMartyn config to the full
-                  path of the binary (e.g. <code className="font-mono">/opt/homebrew/bin/yt-dlp</code> or{' '}
-                  <code className="font-mono">/opt/local/bin/yt-dlp</code>) and restart.
+              </div>
+
+              {/* Not found even though installed */}
+              <div className="border-t border-white/10 pt-4">
+                <h3 className="text-lg font-semibold text-yellow-neon mb-2">Installed but "not found"?</h3>
+                <p className="text-gray-300 text-sm leading-relaxed">
+                  SongMartyn only sees programs on its own PATH. Apps launched from Finder, the Dock or a desktop
+                  shortcut do not inherit your shell PATH, so Homebrew (<span className="font-mono">/opt/homebrew/bin</span>),
+                  MacPorts (<span className="font-mono">/opt/local/bin</span>), pipx (<span className="font-mono">~/.local/bin</span>)
+                  and Deno (<span className="font-mono">~/.deno/bin</span>) installs can be invisible. Fixes, pick one:
                 </p>
+                <ul className="text-gray-300 text-sm leading-relaxed mt-2 space-y-1 list-disc pl-5">
+                  <li>Start SongMartyn from a terminal so it inherits your PATH.</li>
+                  <li>
+                    Set <code className="font-mono text-yellow-neon">YTDLP_PATH=</code> in{' '}
+                    <code className="font-mono text-yellow-neon">songmartyn.config</code> to the full path of yt-dlp
+                    (e.g. <span className="font-mono">/opt/homebrew/bin/yt-dlp</span>) and restart. The config file is
+                    created on first launch in the folder you run SongMartyn from, next to the binary.
+                  </li>
+                  <li>
+                    If ffmpeg or deno are off PATH too, add{' '}
+                    <span className="font-mono">--ffmpeg-location /opt/homebrew/bin</span> and{' '}
+                    <span className="font-mono">--js-runtimes deno:/opt/homebrew/bin/deno</span> to yt-dlp's own
+                    config file (<span className="font-mono">~/.config/yt-dlp/config</span>, or{' '}
+                    <span className="font-mono">%APPDATA%\yt-dlp\config</span> on Windows).
+                  </li>
+                </ul>
               </div>
 
               {/* What is yt-dlp? */}
@@ -302,7 +468,9 @@ export function YtDlpSetupModal({ isOpen, onClose }: YtDlpSetupModalProps) {
                 <p className="text-gray-300 text-sm leading-relaxed">
                   yt-dlp is a free, open-source tool that downloads videos from YouTube. SongMartyn uses it
                   to search YouTube (when no YouTube API key is set) and to download results so they can be
-                  played through mpv. Without yt-dlp, the YouTube tab is hidden from guests.
+                  played through mpv. Without yt-dlp, the YouTube tab is hidden from guests. Current yt-dlp
+                  relies on ffmpeg and a JavaScript runtime (deno), so treat the three as a set and keep yt-dlp
+                  updated before each party.
                 </p>
               </div>
             </>

@@ -129,39 +129,76 @@ Keep it disabled if you only manage from the server computer.`,
     title: 'Video Player (mpv)',
     sections: [
       {
-        heading: 'What is mpv?',
-        content: `mpv is a free, open-source media player that SongMartyn uses to play karaoke videos. It's fast, lightweight, and supports virtually all video formats including CDG+MP3 karaoke files.
+        heading: 'What is this?',
+        content: `mpv is the free, open-source media player SongMartyn launches to show karaoke videos on the TV. SongMartyn starts it with its own flags (fullscreen on the chosen display, hardware decoding, no on-screen controls) and drives it over a local control socket. It plays everything in your library including CDG+MP3 pairs.
 
-mpv is developed by volunteers and is completely free to use - there's no cost or licensing to worry about.`,
+mpv must be installed on the computer running SongMartyn. Nothing is needed on guests' phones.`,
       },
       {
-        heading: 'Quick Setup',
-        content: `Click the "Install mpv" button next to the Video Player Path field. This will:
+        heading: 'Install: macOS',
+        content: `**Recommended (Homebrew):**
+\`brew install mpv\`
 
-- Detect your operating system
-- Show you the exact command to install mpv
-- Let you verify the installation worked
+Alternatives:
+- MacPorts: \`sudo port install mpv\`
+- Pre-built mpv.app from stolendata. If you use the .app bundle, set Video Player Path to \`/Applications/mpv.app/Contents/MacOS/mpv\`.
 
-The setup wizard provides platform-specific instructions for macOS (Homebrew), Linux (apt/dnf/pacman), and Windows (Chocolatey or direct download).`,
+No Homebrew yet? Install it from brew.sh first (one command, shown on that page).`,
+        links: [
+          { label: 'Homebrew', url: 'https://brew.sh' },
+          { label: 'mpv.app builds (stolendata)', url: 'https://laboratory.stolendata.net/~djinn/mpv_osx/' },
+        ],
       },
       {
-        heading: 'Configuration',
-        content: `The "Video Player Path" setting should be:
-- \`mpv\` if mpv is in your system PATH (recommended)
-- Full path like \`/usr/local/bin/mpv\` or \`C:\\Program Files\\mpv\\mpv.exe\` otherwise
+        heading: 'Install: Debian / Ubuntu Linux',
+        content: `**Recommended (apt):**
+\`sudo apt install mpv\`
 
-After installing, use the "Install mpv" button to verify the installation. If it shows a green checkmark with the version, you're all set!`,
+Other distros: Fedora \`sudo dnf install mpv\`, Arch \`sudo pacman -S mpv\`.
+
+The distro package is fine for mpv (unlike yt-dlp, it does not go stale).`,
+      },
+      {
+        heading: 'Install: Windows',
+        content: `**Recommended (winget, built into Windows 10/11):**
+\`winget install shinchiro.mpv\`
+
+Alternatives:
+- Scoop: \`scoop bucket add extras\` then \`scoop install mpv\`
+- Chocolatey: \`choco install mpv\`
+- Manual: download the latest \`mpv-x86_64-*.7z\` from shinchiro's releases, extract to \`C:\\mpv\`, and add that folder to PATH (or set Video Player Path to \`C:\\mpv\\mpv.exe\`).
+
+Open a new terminal after installing so PATH changes take effect.`,
+        links: [
+          { label: 'shinchiro Windows builds', url: 'https://github.com/shinchiro/mpv-winbuild-cmake/releases' },
+          { label: 'mpv on Chocolatey', url: 'https://community.chocolatey.org/packages/mpv' },
+        ],
+      },
+      {
+        heading: 'Verify it works',
+        content: `1. In a terminal run \`mpv --version\` – the first line should read \`mpv 0.3x.x\` or newer.
+2. In SongMartyn click **Install mpv** next to Video Player Path. A green banner with the version and path means SongMartyn can launch it.
+3. The Diagnostics tab also shows mpv status; use **Refresh** after installing.`,
+      },
+      {
+        heading: 'Not found even though installed?',
+        content: `SongMartyn only sees programs on its own PATH. Apps launched from Finder, the Dock or a desktop shortcut do NOT inherit your shell PATH, so Homebrew (\`/opt/homebrew/bin\`), MacPorts (\`/opt/local/bin\`) and Scoop installs can be invisible.
+
+Fixes, pick one:
+- Start SongMartyn from a terminal so it inherits your PATH.
+- Set **Video Player Path** above to the full path of the binary, e.g. \`/opt/homebrew/bin/mpv\`, \`/opt/local/bin/mpv\`, \`/usr/bin/mpv\` or \`C:\\mpv\\mpv.exe\`, then Save.
+- Or edit \`VIDEO_PLAYER=\` in \`songmartyn.config\` (created on first launch in the folder you run SongMartyn from, next to the binary) and restart. The admin field and the config key are the same setting.`,
       },
       {
         heading: 'Troubleshooting',
-        content: `
-- **"mpv not found"**: Make sure mpv is installed and in your system PATH
-- **No audio**: Check your system audio output settings
-- **Video stuttering**: Try enabling hardware acceleration in your system settings
-- **CDG files not working**: Ensure your mpv build includes CDG support (most package manager versions do)`,
+        content: `- **Black window, audio plays**: usually a GPU/driver problem with hardware decoding. Test outside SongMartyn with \`mpv --hwdec=no yourfile.mp4\`; if that works, update your graphics drivers. On Windows prefer a current shinchiro build over old copies.
+- **No audio**: SongMartyn starts mpv with \`--ao=coreaudio\` (macOS), \`--ao=wasapi\` (Windows) or \`--ao=pipewire,pulse,alsa\` (Linux). Set the TV/HDMI as the system default output device, then restart playback. \`mpv --ao=help\` lists what your build supports.
+- **Window on the wrong screen**: pick the display in Settings > Display; SongMartyn passes \`--screen\`/\`--fs-screen\` to mpv.
+- **Stuttering**: check hardware decoding works (see black window above) and avoid 4K sources.
+- **CDG files not working**: your mpv must include the CDG demuxer (all package-manager builds listed here do).`,
         links: [
-          { label: 'mpv Official Site', url: 'https://mpv.io/' },
-          { label: 'mpv Installation Guide', url: 'https://mpv.io/installation/' },
+          { label: 'mpv installation page', url: 'https://mpv.io/installation/' },
+          { label: 'mpv manual', url: 'https://mpv.io/manual/stable/' },
         ],
       },
     ],
@@ -172,62 +209,119 @@ After installing, use the "Install mpv" button to verify the installation. If it
     sections: [
       {
         heading: 'What is this?',
-        content: `yt-dlp is a free, open-source tool that downloads videos from YouTube. SongMartyn uses it to download YouTube search results so they can be played through mpv.
+        content: `yt-dlp is a free, open-source downloader. SongMartyn uses it to search YouTube (when no YouTube API key is set) and to download songs so they play through mpv. Without it the YouTube tab is hidden from guests.
 
-If yt-dlp is installed, the YouTube tab is enabled for guests even without a YouTube API key — searches then go through yt-dlp itself, which is a little slower (a few seconds) than the Data API. Without yt-dlp, the YouTube tab is hidden.`,
+For YouTube to work reliably you need **three** tools on the SongMartyn computer:
+- **yt-dlp** – must be recent (under ~90 days old) or every download fails with HTTP 403.
+- **ffmpeg** – yt-dlp downloads video and audio separately (720p H.264 + M4A) and needs ffmpeg to merge them into one MP4.
+- **A JavaScript runtime** – yt-dlp runs small scripts to solve YouTube's signature challenges. Deno is recommended and enabled by default; Node 22+ also works.
+
+Install all three with the commands for your OS below, then verify.`,
       },
       {
-        heading: 'Installation',
-        content: `Install yt-dlp using your system's package manager:
+        heading: 'Install: macOS',
+        content: `**Recommended (Homebrew):**
+\`brew install yt-dlp ffmpeg deno\`
 
-- **macOS**: \`brew install yt-dlp\`
-- **Linux (Debian/Ubuntu)**: \`sudo apt install yt-dlp\`
-- **Linux (Arch)**: \`sudo pacman -S yt-dlp\`
-- **Windows**: \`choco install yt-dlp\` or \`winget install yt-dlp\`
-- **Python (any OS)**: \`pip install yt-dlp\`
-
-After installing, restart SongMartyn and check the Diagnostics tab to verify it's detected.
-
-**Installed but "not found"?** When SongMartyn is launched from Finder or a desktop shortcut it may not see Homebrew, MacPorts or pipx directories on PATH. Set \`YTDLP_PATH\` in the config to the full path of the binary (e.g. \`/opt/homebrew/bin/yt-dlp\` or \`/opt/local/bin/yt-dlp\`) and restart.`,
+Alternatives:
+- MacPorts: \`sudo port install yt-dlp ffmpeg\` plus Deno via \`curl -fsSL https://deno.land/install.sh | sh\`
+- Standalone yt-dlp: download \`yt-dlp_macos\` from the latest release, \`chmod a+rx\` it and put it in \`/usr/local/bin\`. You still need ffmpeg and deno.`,
         links: [
-          { label: 'yt-dlp GitHub', url: 'https://github.com/yt-dlp/yt-dlp' },
-          { label: 'yt-dlp Installation Guide', url: 'https://github.com/yt-dlp/yt-dlp#installation' },
+          { label: 'Homebrew', url: 'https://brew.sh' },
+          { label: 'yt-dlp releases', url: 'https://github.com/yt-dlp/yt-dlp/releases/latest' },
+        ],
+      },
+      {
+        heading: 'Install: Debian / Ubuntu Linux',
+        content: `Do **not** use \`apt install yt-dlp\` – Debian ships yt-dlp from 2023 (bookworm) / early 2025 (trixie), both far too old for YouTube.
+
+**Recommended:**
+1. \`sudo apt install ffmpeg pipx\`
+2. \`pipx install "yt-dlp[default]"\` then \`pipx ensurepath\` (the \`[default]\` extra includes the yt-dlp-ejs challenge scripts)
+3. \`curl -fsSL https://deno.land/install.sh | sh\` then open a new terminal.
+
+Alternatives:
+- Standalone yt-dlp binary (self-updating with \`yt-dlp -U\`): \`sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && sudo chmod a+rx /usr/local/bin/yt-dlp\`
+- Node instead of Deno: Debian/Ubuntu \`apt install nodejs\` gives Node 18 or 20, which yt-dlp does not support (needs 22+). Use NodeSource's Node 22 repo if you prefer Node, then add \`--js-runtimes node\` to your yt-dlp config file.`,
+        links: [
+          { label: 'pipx install guide', url: 'https://pipx.pypa.io/stable/how-to/install-pipx.html' },
+          { label: 'Deno install', url: 'https://docs.deno.com/runtime/getting_started/installation/' },
+          { label: 'NodeSource (Node 22 for Debian)', url: 'https://github.com/nodesource/distributions#installation-instructions' },
+        ],
+      },
+      {
+        heading: 'Install: Windows',
+        content: `**Recommended (winget, built into Windows 10/11):**
+\`winget install yt-dlp.yt-dlp Gyan.FFmpeg DenoLand.Deno\`
+
+Alternatives:
+- Scoop: \`scoop install yt-dlp ffmpeg deno\`
+- Chocolatey: \`choco install yt-dlp ffmpeg deno\`
+- Manual: download \`yt-dlp.exe\` from the latest release and an ffmpeg build from yt-dlp/FFmpeg-Builds; put \`yt-dlp.exe\`, \`ffmpeg.exe\`, \`ffprobe.exe\` and \`deno.exe\` in one folder that is on PATH.
+
+Open a new terminal after installing so PATH changes take effect.`,
+        links: [
+          { label: 'yt-dlp releases', url: 'https://github.com/yt-dlp/yt-dlp/releases/latest' },
+          { label: 'ffmpeg builds for yt-dlp', url: 'https://github.com/yt-dlp/FFmpeg-Builds/releases' },
+          { label: 'Scoop', url: 'https://scoop.sh' },
         ],
       },
       {
         heading: 'Keep yt-dlp updated',
-        content: `YouTube changes its site frequently. A yt-dlp build older than about 90 days typically stops working — downloads fail with \`HTTP Error 403: Forbidden\`. The Diagnostics tab shows an amber warning when your copy looks stale.
+        content: `YouTube changes its site every few weeks. A yt-dlp build older than about 90 days typically fails every download with \`HTTP Error 403: Forbidden\`. The Diagnostics tab shows an amber warning when your copy looks stale.
 
 Update with the same method you installed with:
+- **Homebrew**: \`brew upgrade yt-dlp\`
+- **pipx**: \`pipx upgrade yt-dlp\`
+- **winget**: \`winget upgrade yt-dlp.yt-dlp\`
+- **Scoop / Chocolatey**: \`scoop update yt-dlp\` / \`choco upgrade yt-dlp\`
+- **MacPorts**: \`sudo port selfupdate && sudo port upgrade yt-dlp\`
+- **Standalone binary only**: \`yt-dlp -U\` (the built-in updater does nothing for package-manager installs)
 
-- **Standalone binary**: \`yt-dlp -U\`
-- **pip / pipx**: \`pip install -U yt-dlp\` or \`pipx upgrade yt-dlp\`
-- **Homebrew (macOS)**: \`brew upgrade yt-dlp\`
-- **MacPorts (macOS)**: \`sudo port selfupdate && sudo port upgrade yt-dlp\`
-- **Windows**: \`winget upgrade yt-dlp\` or \`choco upgrade yt-dlp\`
-
-**Debian/Ubuntu**: the \`apt\` package lags far behind upstream and is usually already too old. Prefer \`pipx install yt-dlp\` or download the release binary from GitHub.`,
+Make a habit of updating before each party.`,
         links: [
-          { label: 'Latest yt-dlp release', url: 'https://github.com/yt-dlp/yt-dlp/releases/latest' },
+          { label: 'yt-dlp installation wiki', url: 'https://github.com/yt-dlp/yt-dlp/wiki/Installation' },
+          { label: 'Latest release', url: 'https://github.com/yt-dlp/yt-dlp/releases/latest' },
         ],
       },
       {
-        heading: 'How Downloads Work',
-        content: `When you queue a YouTube song:
-1. The download starts immediately in the background
-2. Progress is shown in the queue with a progress bar
-3. When the download finishes, the song plays automatically
-4. Downloaded files are cached so re-queuing the same video is instant
+        heading: 'Verify it works',
+        content: `In a terminal:
+1. \`yt-dlp --version\` – prints a date like \`2026.12.12\`; it should be within the last ~90 days.
+2. \`ffmpeg -version\` – any recent version is fine.
+3. \`deno --version\` – needs 2.3 or newer. (Using Node instead: \`node --version\` must be 22+.)
 
-Downloads are stored in the \`youtube-cache\` folder inside your data directory.`,
+In SongMartyn: Settings > YouTube > **Install yt-dlp** / **How to update** opens a checker that shows the detected version, path and whether it is stale. The Diagnostics tab shows the same status; press **Refresh** after installing.`,
+      },
+      {
+        heading: 'Not found even though installed?',
+        content: `SongMartyn only sees programs on its own PATH. Apps launched from Finder, the Dock or a desktop shortcut do NOT inherit your shell PATH, so Homebrew (\`/opt/homebrew/bin\`, \`/usr/local/bin\`), MacPorts (\`/opt/local/bin\`), pipx (\`~/.local/bin\`) and Deno (\`~/.deno/bin\`) installs can be invisible.
+
+Fixes, pick one:
+- Start SongMartyn from a terminal so it inherits your PATH (simplest).
+- Set \`YTDLP_PATH=\` in \`songmartyn.config\` to the full path of yt-dlp (e.g. \`/opt/homebrew/bin/yt-dlp\`) and restart. The config file is created on first launch in the folder you run SongMartyn from, next to the binary.
+- yt-dlp also has to find ffmpeg and deno. If they are off PATH too, add \`--ffmpeg-location /opt/homebrew/bin\` and \`--js-runtimes deno:/opt/homebrew/bin/deno\` to yt-dlp's own config file (\`~/.config/yt-dlp/config\` on macOS/Linux, \`%APPDATA%\\yt-dlp\\config\` on Windows).`,
+      },
+      {
+        heading: 'How downloads work',
+        content: `1. Queueing a YouTube song starts the download immediately in the background.
+2. Progress shows on the queue entry; the song plays when the download completes.
+3. Files are cached in \`youtube-cache\` inside your data directory, so re-queuing the same video is instant. Delete files there to free disk space.`,
       },
       {
         heading: 'Troubleshooting',
-        content: `
-- **"yt-dlp not installed"**: Follow the installation steps above and restart. If it *is* installed, set \`YTDLP_PATH\` (see Installation)
-- **Downloads fail with HTTP 403**: Your yt-dlp is out of date — see "Keep yt-dlp updated" above
-- **Slow downloads**: This depends on your internet connection speed
-- **Cache cleanup**: Delete files in the \`youtube-cache\` folder to free disk space`,
+        content: `- **HTTP Error 403 on every download**: yt-dlp is out of date. Update it (see above) and retry.
+- **403 only on some videos, or "n challenge" / "signature" warnings**: no JavaScript runtime found. Install Deno (\`deno --version\` must work) and make sure it is on PATH.
+- **"ffmpeg not found" / "requested merging of multiple formats" / stuck at "merging"**: install ffmpeg. yt-dlp needs the ffmpeg binary, not the Python package of the same name.
+- **"EJS scripts not found" / "yt-dlp-ejs"**: your package manager shipped yt-dlp without its challenge scripts. With pipx reinstall as \`pipx install "yt-dlp[default]"\`; otherwise add \`--remote-components ejs:github\` to yt-dlp's config file.
+- **"yt-dlp not installed" but it is**: see "Not found even though installed?" above.
+- **Slow downloads**: depends on your internet connection; downloads start as soon as a song is queued, so queue ahead.`,
+        links: [
+          { label: 'yt-dlp JS runtime (EJS) wiki', url: 'https://github.com/yt-dlp/yt-dlp/wiki/EJS' },
+          { label: 'yt-dlp dependencies', url: 'https://github.com/yt-dlp/yt-dlp#dependencies' },
+          { label: 'ffmpeg downloads', url: 'https://ffmpeg.org/download.html' },
+          { label: 'Deno install', url: 'https://docs.deno.com/runtime/getting_started/installation/' },
+        ],
       },
     ],
   },
@@ -403,6 +497,28 @@ Or in artist folders:
 
 export type HelpTopic = keyof typeof HELP_CONTENT;
 
+// Renders `inline code` and **bold** segments within a single line of help text.
+function renderInline(text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code key={idx} className="px-1.5 py-0.5 bg-matte-black rounded text-yellow-neon font-mono text-sm break-all">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <span key={idx} className="text-white font-medium">
+          {part.slice(2, -2)}
+        </span>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 interface HelpModalProps {
   topic: HelpTopic;
   isOpen: boolean;
@@ -445,56 +561,35 @@ export function HelpModal({ topic, isOpen, onClose }: HelpModalProps) {
               <h3 className="text-lg font-semibold text-yellow-neon mb-3">{section.heading}</h3>
               <div className="text-gray-300 space-y-2 whitespace-pre-line leading-relaxed">
                 {section.content.split('\n').map((line, lineIdx) => {
-                  // Handle code blocks
-                  if (line.trim().startsWith('```')) {
+                  const trimmed = line.trim();
+                  // Fenced code markers are not rendered
+                  if (trimmed.startsWith('```')) {
                     return null;
                   }
-                  // Handle inline code
-                  if (line.includes('`')) {
-                    const parts = line.split(/`([^`]+)`/);
+                  // Bullet with a bold label: "- **Label**: text" (no dot, label stands in for it)
+                  if (trimmed.startsWith('- **')) {
                     return (
-                      <p key={lineIdx}>
-                        {parts.map((part, partIdx) =>
-                          partIdx % 2 === 1 ? (
-                            <code key={partIdx} className="px-1.5 py-0.5 bg-matte-black rounded text-yellow-neon font-mono text-sm">
-                              {part}
-                            </code>
-                          ) : (
-                            <span key={partIdx}>{part}</span>
-                          )
-                        )}
-                      </p>
+                      <p key={lineIdx} className="pl-4">{renderInline(trimmed.substring(2))}</p>
                     );
                   }
-                  // Handle bullet points
-                  if (line.trim().startsWith('- **')) {
-                    const match = line.match(/- \*\*([^*]+)\*\*:?\s*(.*)/);
-                    if (match) {
-                      return (
-                        <p key={lineIdx} className="pl-4">
-                          <span className="text-white font-medium">{match[1]}</span>
-                          {match[2] && `: ${match[2]}`}
-                        </p>
-                      );
-                    }
-                  }
-                  if (line.trim().startsWith('- ')) {
+                  // Plain bullet
+                  if (trimmed.startsWith('- ')) {
                     return (
                       <p key={lineIdx} className="pl-4">
                         <span className="text-gray-500 mr-2">•</span>
-                        {line.trim().substring(2)}
+                        {renderInline(trimmed.substring(2))}
                       </p>
                     );
                   }
-                  // Handle numbered lists
-                  if (/^\d+\./.test(line.trim())) {
+                  // Numbered list
+                  if (/^\d+\./.test(trimmed)) {
                     return (
-                      <p key={lineIdx} className="pl-4">{line.trim()}</p>
+                      <p key={lineIdx} className="pl-4">{renderInline(trimmed)}</p>
                     );
                   }
                   // Regular text
-                  if (line.trim()) {
-                    return <p key={lineIdx}>{line}</p>;
+                  if (trimmed) {
+                    return <p key={lineIdx}>{renderInline(line)}</p>;
                   }
                   return null;
                 })}

@@ -3,6 +3,7 @@ import { useSearchStore, getFeatures } from '../stores/searchStore';
 import { useRoomStore, selectVocalAssist, selectFavorites } from '../stores/roomStore';
 import type { LibrarySong, VocalAssistLevel } from '../types';
 import { VOCAL_LABELS } from '../types';
+import { SongThumbnail } from './SongThumbnail';
 
 function formatDuration(seconds: number): string {
   if (!seconds) return '';
@@ -26,13 +27,7 @@ function SongCard({ song, onSelect, isFavorited, onToggleFavorite }: {
       >
         {/* Thumbnail or placeholder */}
         <div className="w-12 h-12 bg-matte-gray rounded-lg flex-shrink-0 flex items-center justify-center overflow-hidden">
-          {song.thumbnail_url ? (
-            <img src={song.thumbnail_url} alt="" className="w-full h-full object-cover" />
-          ) : (
-            <svg className="w-6 h-6 text-gray-500" fill="currentColor" viewBox="0 0 20 20">
-              <path d="M18 3a1 1 0 00-1.196-.98l-10 2A1 1 0 006 5v9.114A4.369 4.369 0 005 14c-1.657 0-3 .895-3 2s1.343 2 3 2 3-.895 3-2V7.82l8-1.6v5.894A4.37 4.37 0 0015 12c-1.657 0-3 .895-3 2s1.343 2 3 2 3-.895 3-2V3z" />
-            </svg>
-          )}
+          <SongThumbnail src={song.thumbnail_url} />
         </div>
 
         {/* Song info */}
@@ -98,13 +93,7 @@ function ConfirmSongModal({ song, onConfirm, onCancel }: {
         {/* Song preview */}
         <div className="flex items-center gap-4 mb-6">
           <div className="w-16 h-16 bg-matte-black rounded-xl flex-shrink-0 flex items-center justify-center overflow-hidden">
-            {song.thumbnail_url ? (
-              <img src={song.thumbnail_url} alt="" className="w-full h-full object-cover" />
-            ) : (
-              <svg className="w-8 h-8 text-gray-500" fill="currentColor" viewBox="0 0 20 20">
-                <path d="M18 3a1 1 0 00-1.196-.98l-10 2A1 1 0 006 5v9.114A4.369 4.369 0 005 14c-1.657 0-3 .895-3 2s1.343 2 3 2 3-.895 3-2V7.82l8-1.6v5.894A4.37 4.37 0 0015 12c-1.657 0-3 .895-3 2s1.343 2 3 2 3-.895 3-2V3z" />
-              </svg>
-            )}
+            <SongThumbnail src={song.thumbnail_url} />
           </div>
           <div className="flex-1 min-w-0">
             <h3 className="text-white font-semibold text-lg truncate">{song.title}</h3>

@@ -1061,6 +1061,8 @@ func NewApp(config Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Video preview frames (served at /thumbnails/{id}.jpg); no-op without ffmpeg
+	libraryMgr.EnableThumbnails(filepath.Join(config.DataDir, "thumbnails"))
 
 	// Initialize holding screen generator
 	holdingScreenTempDir := filepath.Join(config.DataDir, "temp")
@@ -3583,6 +3585,7 @@ func (app *App) Run() {
 	mux.HandleFunc("/api/library/popular", app.handleLibraryPopular)
 	mux.HandleFunc("/api/library/songs", app.handleLibrarySongsByIDs)
 	mux.HandleFunc("/api/library/history", app.handleLibraryHistory)
+	mux.HandleFunc(library.ThumbnailURLPrefix, app.handleThumbnail) // /thumbnails/{id}.jpg
 
 	// YouTube search endpoint
 	mux.HandleFunc("/api/youtube/search", app.handleYouTubeSearch)
@@ -4199,6 +4202,25 @@ func (app *App) handleLibraryPopular(w http.ResponseWriter, r *http.Request) {
 		songs = []models.LibrarySong{}
 	}
 	json.NewEncoder(w).Encode(publicLibrarySongs(songs))
+}
+
+// handleThumbnail serves GET /thumbnails/{id}.jpg — a preview frame of a
+// library video, rendered on first request by the library manager. 404 for
+// audio-only songs or when ffmpeg is unavailable; the UI falls back to its
+// placeholder artwork via the <img onError> handler.
+func (app *App) handleThumbnail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, library.ThumbnailURLPrefix), ".jpg")
+	path, err := app.library.Thumbnail(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, path)
 }
 
 // handleLibrarySongsByIDs handles GET /api/library/songs?ids=comma,separated,ids
@@ -6375,7 +6397,7 @@ func (app *App) handleMPVCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		status.DownloadURL = "https://mpv.io/installation/"
 	case "windows":
-		status.InstallCommand = "choco install mpv"
+		status.InstallCommand = "winget install shinchiro.mpv"
 		status.InstallMethod = "Chocolatey"
 		status.DownloadURL = "https://mpv.io/installation/"
 		status.AlternativeNote = "You can also download mpv directly from the website and add it to your PATH."
@@ -6459,33 +6481,35 @@ func (app *App) handleYtDlpCheck(w http.ResponseWriter, r *http.Request) {
 
 	switch runtime.GOOS {
 	case "darwin":
-		status.InstallCommand = "brew install yt-dlp"
+		status.InstallCommand = "brew install yt-dlp ffmpeg deno"
 		status.InstallMethod = "Homebrew"
-		status.AlternativeNote = "You can also install via pip: pip install yt-dlp"
+		status.AlternativeNote = "yt-dlp also needs ffmpeg (merging) and a JavaScript runtime such as deno. Alternative: pipx install \"yt-dlp[default]\". Keep it updated: brew upgrade yt-dlp"
 	case "linux":
 		distro := detectLinuxDistro()
 		switch distro {
 		case "debian", "ubuntu":
-			status.InstallCommand = "sudo apt install yt-dlp"
-			status.InstallMethod = "APT"
+			status.InstallCommand = "sudo apt install pipx ffmpeg && pipx install \"yt-dlp[default]\" && pipx ensurepath"
+			status.InstallMethod = "pipx"
+			status.AlternativeNote = "Debian/Ubuntu's apt yt-dlp is months old and fails with HTTP 403; use pipx or the standalone binary from https://github.com/yt-dlp/yt-dlp/releases/latest. Also install a JavaScript runtime (deno: curl -fsSL https://deno.land/install.sh | sh). Update with: pipx upgrade yt-dlp"
 		case "fedora":
-			status.InstallCommand = "sudo dnf install yt-dlp"
+			status.InstallCommand = "sudo dnf install yt-dlp ffmpeg deno"
 			status.InstallMethod = "DNF"
+			status.AlternativeNote = "If the packaged yt-dlp is older than ~90 days use pipx install \"yt-dlp[default]\" instead."
 		case "arch":
-			status.InstallCommand = "sudo pacman -S yt-dlp"
+			status.InstallCommand = "sudo pacman -S yt-dlp ffmpeg deno"
 			status.InstallMethod = "Pacman"
 		default:
-			status.InstallCommand = "pip install yt-dlp"
-			status.InstallMethod = "pip"
-			status.AlternativeNote = "Or use your distro's package manager if available."
+			status.InstallCommand = "pipx install \"yt-dlp[default]\""
+			status.InstallMethod = "pipx"
+			status.AlternativeNote = "Also install ffmpeg and a JavaScript runtime (deno or Node 22+) with your distro's package manager."
 		}
 	case "windows":
-		status.InstallCommand = "winget install yt-dlp"
+		status.InstallCommand = "winget install yt-dlp.yt-dlp Gyan.FFmpeg DenoLand.Deno"
 		status.InstallMethod = "winget"
-		status.AlternativeNote = "You can also use: choco install yt-dlp"
+		status.AlternativeNote = "Alternatives: scoop install yt-dlp ffmpeg deno, or choco install yt-dlp ffmpeg deno. Update with: winget upgrade yt-dlp.yt-dlp"
 	default:
-		status.InstallCommand = "pip install yt-dlp"
-		status.InstallMethod = "pip"
+		status.InstallCommand = "pipx install \"yt-dlp[default]\""
+		status.InstallMethod = "pipx"
 	}
 
 	// Preferred: the live downloader knows the exact binary it runs and

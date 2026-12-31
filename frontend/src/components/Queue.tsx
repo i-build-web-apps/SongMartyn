@@ -1,6 +1,7 @@
 import { useRoomStore, selectQueue, selectQueuePosition, selectSession, selectActiveSessions, selectIdle, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { wsService } from '../services/websocket';
 import { buildAvatarUrl } from './AvatarCreator';
+import { SongThumbnail } from './SongThumbnail';
 import { describeDownload, downloadPercent } from '../types';
 import type { Song, PublicSession, AvatarConfig } from '../types';
 
@@ -112,9 +113,7 @@ function NowPlayingCard({ song, singerName, singerAvatar }: {
       <div className="flex items-center gap-3">
         {/* Thumbnail */}
         <div className="w-14 h-14 rounded-lg bg-matte-black overflow-hidden flex-shrink-0">
-          {song.thumbnail_url && (
-            <img src={song.thumbnail_url} alt={song.title} className="w-full h-full object-cover" />
-          )}
+          <SongThumbnail src={song.thumbnail_url} alt={song.title} />
         </div>
 
         {/* Song info */}
@@ -170,13 +169,11 @@ function QueueItem({ song, position, singerName, singerAvatar, canRemove }: Queu
 
       {/* Thumbnail */}
       <div className="w-12 h-12 rounded-lg bg-matte-black overflow-hidden flex-shrink-0 relative">
-        {song.thumbnail_url && (
-          <img
-            src={song.thumbnail_url}
-            alt={song.title}
-            className={`w-full h-full object-cover ${isDownloading ? 'opacity-60' : ''}`}
-          />
-        )}
+        <SongThumbnail
+          src={song.thumbnail_url}
+          alt={song.title}
+          className={isDownloading ? 'opacity-60' : ''}
+        />
         {/* Circular progress overlay on thumbnail while downloading */}
         {isDownloading && song.download_status === 'downloading' && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40">

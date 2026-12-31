@@ -40,12 +40,15 @@ var audioExtensions = map[string]bool{
 
 // Manager handles the song library
 type Manager struct {
-	db *sql.DB
+	db     *sql.DB
+	thumbs *thumbnailer // nil until EnableThumbnails succeeds
 }
 
 // NewManager creates a new library manager
 func NewManager(dbPath string) (*Manager, error) {
-	db, err := sql.Open("sqlite", dbPath)
+	// busy_timeout: reads (search, queue-add lookups) otherwise fail with
+	// SQLITE_BUSY while a scan or search-log insert holds the write lock.
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +449,7 @@ func (m *Manager) SearchSongs(query string, limit int) ([]models.LibrarySong, er
 		if lastSungBy.Valid {
 			song.LastSungBy = lastSungBy.String
 		}
+		m.fillThumbnailURL(&song)
 		songs = append(songs, song)
 	}
 	return songs, nil
@@ -474,6 +478,7 @@ func (m *Manager) GetSong(id string) (*models.LibrarySong, error) {
 	if lastSungBy.Valid {
 		song.LastSungBy = lastSungBy.String
 	}
+	m.fillThumbnailURL(&song)
 	return &song, nil
 }
 
@@ -522,6 +527,7 @@ func (m *Manager) GetSongsByIDs(ids []string) ([]models.LibrarySong, error) {
 		if lastSungBy.Valid {
 			song.LastSungBy = lastSungBy.String
 		}
+		m.fillThumbnailURL(&song)
 		songs = append(songs, song)
 	}
 
@@ -623,6 +629,7 @@ func (m *Manager) GetPopularSongs(limit int) ([]models.LibrarySong, error) {
 		if lastSungBy.Valid {
 			song.LastSungBy = lastSungBy.String
 		}
+		m.fillThumbnailURL(&song)
 		songs = append(songs, song)
 	}
 	return songs, nil

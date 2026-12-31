@@ -89,41 +89,65 @@ SongMartyn transforms any computer with a TV into a professional karaoke setup. 
 
 ## Quick Start
 
-### 1. Install mpv (media player)
+### 1. Install the supporting tools
 
-**macOS:**
+SongMartyn is a single binary, but it shells out to **mpv** for playback and, for YouTube, to **yt-dlp** plus its two dependencies **ffmpeg** (merges video + audio) and a **JavaScript runtime** (deno recommended; Node 22+ also works). yt-dlp must be recent: builds older than ~90 days fail every YouTube download with HTTP 403.
+
+**macOS** ([Homebrew](https://brew.sh)):
 ```bash
-brew install mpv
+brew install mpv yt-dlp ffmpeg deno
+# later: brew upgrade yt-dlp
 ```
 
-**Ubuntu/Debian:**
+**Debian / Ubuntu** (do not use `apt install yt-dlp`, it is years out of date; `apt install nodejs` is Node 18/20, too old for yt-dlp):
 ```bash
-sudo apt install mpv
+sudo apt install mpv ffmpeg pipx
+pipx install "yt-dlp[default]" && pipx ensurepath
+curl -fsSL https://deno.land/install.sh | sh     # then open a new terminal
+# later: pipx upgrade yt-dlp
+```
+Alternative for yt-dlp (self-updating with `yt-dlp -U`):
+```bash
+sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && sudo chmod a+rx /usr/local/bin/yt-dlp
 ```
 
-**Windows:** Download from [mpv.io](https://mpv.io/installation/)
+**Windows** (winget is built into Windows 10/11; open a new terminal afterwards):
+```powershell
+winget install shinchiro.mpv yt-dlp.yt-dlp Gyan.FFmpeg DenoLand.Deno
+# later: winget upgrade yt-dlp.yt-dlp
+```
+Alternatives: `scoop bucket add extras && scoop install mpv yt-dlp ffmpeg deno` or `choco install mpv yt-dlp ffmpeg deno`.
+
+**Verify:** `mpv --version`, `yt-dlp --version` (a date within the last ~90 days), `ffmpeg -version`, `deno --version` (2.3+). The admin panel's **Install mpv** / **Install yt-dlp** buttons and the Diagnostics tab run the same checks.
 
 ### 2. Download & Run
 
-```bash
-# Clone the repository
-git clone https://github.com/yourusername/songmartyn.git
-cd songmartyn
+Grab the archive for your OS from the [latest release](https://github.com/i-build-web-apps/SongMartyn/releases/latest) (`songmartyn_<version>_<os>_<arch>.tar.gz` or `.zip`), extract it, and run the binary from a terminal:
 
-# Build backend
-cd backend && go build -o songmartyn ./cmd/songmartyn
+```bash
+./songmartyn            # Windows: songmartyn.exe
+```
+
+Starting from a terminal matters: apps launched from Finder/Dock or a desktop shortcut do not inherit your shell PATH, so Homebrew/MacPorts/pipx installs may not be found. If a tool still is not detected, set `YTDLP_PATH=` (yt-dlp) or `VIDEO_PLAYER=` (mpv) in `songmartyn.config`, which is created on first launch next to the binary.
+
+<details>
+<summary>Build from source instead</summary>
+
+```bash
+git clone https://github.com/i-build-web-apps/SongMartyn.git
+cd SongMartyn
 
 # Build frontend
-cd ../frontend && npm install && npm run build
+cd frontend && npm install && npm run build
 cp -r dist ../backend/
 
-# Generate TLS certificate
-cd ../backend && mkdir -p certs
-openssl req -x509 -newkey rsa:2048 -keyout certs/key.pem -out certs/cert.pem -days 365 -nodes -subj "/CN=SongMartyn"
+# Build backend
+cd ../backend && go build -o songmartyn ./cmd/songmartyn
 
-# Run!
+# Run! (a TLS certificate is generated on first launch if none exists)
 ./songmartyn
 ```
+</details>
 
 ### 3. Open Admin Panel
 
@@ -133,12 +157,15 @@ Navigate to `https://localhost:8443/admin` and add your music folders.
 
 ## Requirements
 
-| Component | Requirement |
-|-----------|-------------|
-| **OS** | Windows 10+, macOS 10.15+, or Linux |
-| **Player** | mpv media player |
-| **Network** | All devices on same WiFi network |
-| **Display** | Computer + TV/Projector |
+| Component | Requirement | Install (see [Quick Start](#quick-start)) |
+|-----------|-------------|------|
+| **OS** | Windows 10+, macOS 10.15+, or Linux | |
+| **Player** | [mpv](https://mpv.io/installation/) | `brew install mpv` / `sudo apt install mpv` / `winget install shinchiro.mpv` |
+| **YouTube (optional)** | [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation), current (< 90 days old) | `brew install yt-dlp` / `pipx install "yt-dlp[default]"` / `winget install yt-dlp.yt-dlp` |
+| | [ffmpeg](https://ffmpeg.org/download.html) (merges video + audio) | `brew install ffmpeg` / `sudo apt install ffmpeg` / `winget install Gyan.FFmpeg` |
+| | JavaScript runtime: [Deno](https://docs.deno.com/runtime/getting_started/installation/) 2.3+ (recommended) or [Node](https://nodejs.org/en/download) 22+, see [yt-dlp EJS wiki](https://github.com/yt-dlp/yt-dlp/wiki/EJS) | `brew install deno` / `curl -fsSL https://deno.land/install.sh \| sh` / `winget install DenoLand.Deno` |
+| **Network** | All devices on same WiFi network | |
+| **Display** | Computer + TV/Projector | |
 
 ### Supported Formats
 
@@ -150,17 +177,16 @@ Navigate to `https://localhost:8443/admin` and add your music folders.
 
 ## Configuration
 
-Create a `.env` file for custom settings:
+On first launch SongMartyn writes `songmartyn.config` in the directory it was started from, with every option documented inline. Edit it and restart, or change most settings from the admin panel's Settings tab. Environment variables with the same names override the file.
 
-```env
+```ini
 HTTPS_PORT=8443          # HTTPS port (default: 8443)
-ADMIN_PIN=               # Set for remote admin access
+ADMIN_PIN=               # Set for remote admin access (localhost needs no PIN)
 YOUTUBE_API_KEY=         # Optional: faster YouTube search (yt-dlp search is used without it)
 YTDLP_PATH=              # Optional: full path to yt-dlp if it is not on PATH
+VIDEO_PLAYER=mpv         # Path to mpv if it is not on PATH
 BGM_ENABLED=true         # Background music when idle
 ```
-
-See [.env.example](backend/.env.example) for all options.
 
 ---
 
@@ -176,8 +202,8 @@ See [.env.example](backend/.env.example) for all options.
 
 ## Support
 
-- **Issues:** [GitHub Issues](https://github.com/yourusername/songmartyn/issues)
-- **Discussions:** [GitHub Discussions](https://github.com/yourusername/songmartyn/discussions)
+- **Issues:** [GitHub Issues](https://github.com/i-build-web-apps/SongMartyn/issues)
+- **Discussions:** [GitHub Discussions](https://github.com/i-build-web-apps/SongMartyn/discussions)
 
 ---
 
