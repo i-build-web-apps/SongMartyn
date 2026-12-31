@@ -1,5 +1,6 @@
 import { useRoomStore, selectCurrentSong, selectIsPlaying, selectActiveSessions, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { buildAvatarUrl } from './AvatarCreator';
+import { describeDownload, downloadPercent } from '../types';
 import type { PublicSession, AvatarConfig } from '../types';
 
 // Helper to get session info from a song's added_by (a public_id)
@@ -101,11 +102,16 @@ export function NowPlaying() {
 
   // While the server is parked waiting on a yt-dlp download, show progress
   // instead of a silent "Paused" state — otherwise guests think it's broken.
+  const phase = currentSong.download_phase;
+  const downloadFailed = currentSong.download_status === 'failed' || phase === 'failed';
   const isDownloading =
     !isPlaying &&
-    (currentSong.download_status === 'pending' || currentSong.download_status === 'downloading');
-  const downloadFailed = currentSong.download_status === 'failed';
-  const downloadProgress = Math.max(0, Math.min(100, currentSong.download_progress || 0));
+    !downloadFailed &&
+    (currentSong.download_status === 'pending' ||
+      currentSong.download_status === 'downloading' ||
+      phase === 'queued' || phase === 'video' || phase === 'audio' || phase === 'merging');
+  const downloadProgress = downloadPercent(currentSong);
+  const downloadLabel = describeDownload(currentSong);
 
   // Player is on the holding screen with a song lined up (singer/admin mode,
   // or inter-song countdown) — it's "up next", not "paused".
@@ -151,14 +157,14 @@ export function NowPlaying() {
               <svg className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
-              Downloading {Math.round(downloadProgress)}%
+              {downloadLabel || `Downloading ${downloadProgress}%`}
             </div>
           ) : downloadFailed ? (
             <div className="flex items-center gap-2 bg-red-500/20 backdrop-blur-sm text-red-300 px-4 py-2 rounded-full text-sm font-semibold border border-red-500/30">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M5.07 19h13.86a2 2 0 001.742-2.995l-6.93-12a2 2 0 00-3.464 0l-6.93 12A2 2 0 005.07 19z" />
               </svg>
-              Download failed — skipping
+              <span className="break-words">{downloadLabel || 'Download failed — skipping'}</span>
             </div>
           ) : isUpNext ? (
             <div className="flex items-center gap-2 bg-yellow-neon/20 backdrop-blur-sm text-yellow-neon px-4 py-2 rounded-full text-sm font-semibold border border-yellow-neon/30">
@@ -230,7 +236,11 @@ export function NowPlaying() {
                     />
                   </div>
                   <p className="text-xs text-blue-300/80 mt-1.5">
-                    Downloading from YouTube… starting once the file is ready.
+                    {phase === 'merging'
+                      ? 'Merging video and audio… starting in a moment.'
+                      : phase === 'queued' || currentSong.download_status === 'pending'
+                        ? 'Queued for download from YouTube… starting once the file is ready.'
+                        : 'Downloading from YouTube… starting once the file is ready.'}
                   </p>
                 </div>
               )}

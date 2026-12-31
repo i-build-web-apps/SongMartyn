@@ -79,7 +79,7 @@ Living document. Mark items `[x]` when done, add new items freely.
 ## Backlog
 
 ### High Priority
-- [x] YouTube search & queue — search via API, download via yt-dlp, progress in queue UI, auto-play on ready
+- [x] YouTube search & queue — search via Data API or yt-dlp (no key needed), download via yt-dlp with phase/ETA progress, 2-at-a-time scheduler prioritising the next song, cancel on skip, stale yt-dlp detection, guest notified on failure
 - [ ] Persist runtime settings — save config changes to disk so they survive restart
 
 ### Medium Priority
@@ -110,12 +110,12 @@ _Drop raw ideas here. Move to Backlog once they have a clear scope._
 
 -       MEDIUM: No validation on display name content
   -  2. Double-close panic on countdownStop channel — If admin presses "Start Now" while a countdown goroutine is finishing, the channel can be closed twice, causing a panic.
-       CRITICAL: No recovery from mpv IPC disconnect
+       CRITICAL: No recovery from mpv IPC disconnect (detection added 2026-12-31; auto-restart still manual via Playback Health)
 -        HIGH: SQLite writes without WAL mode
 -        HIGH: Unchecked errors from mpv IPC calls throughout
 -        MEDIUM: handleSettings overwrites entire .env file
        MEDIUM: library.ClearSongHistory references non-existent column
-       HIGH: Goroutine leak in YouTube download wait loop
+       HIGH: Goroutine leak in YouTube download wait loop (fixed 2026-12-31)
 -        HIGH: No cache cleanup for YouTube downloads
        MEDIUM: Hub broadcast channel can fill up
        MEDIUM: mpv process orphaning on unclean shutdown
@@ -124,7 +124,7 @@ _Drop raw ideas here. Move to Backlog once they have a clear scope._
        MEDIUM: MartynKey stored in localStorage without encryption
        HIGH: No graceful HTTP server shutdown
        HIGH: Settings POST overwrites .env (mentioned above, but operational impact)
-       HIGH: No song deduplication in queue
+       HIGH: No song deduplication in queue (persistence of duplicates fixed 2026-12-31; dedupe itself still open)
        MEDIUM: No audio normalization
 
-       MEDIUM: No way to cancel a YouTube download
+       MEDIUM: No way to cancel a YouTube download (fixed 2026-12-31: cancelled on skip/remove/clear)

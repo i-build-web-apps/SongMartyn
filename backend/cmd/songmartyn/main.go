@@ -66,6 +66,7 @@ type Config struct {
 	CertFile      string
 	KeyFile       string
 	YouTubeAPIKey string
+	YtDlpPath     string // Explicit yt-dlp binary path (empty = search PATH)
 	VideoPlayer   string
 	LaunchBrowser bool // Auto-launch admin page on startup
 
@@ -93,6 +94,8 @@ type DiagnosticsInfo struct {
 	FirewallStatus  string        `json:"firewall_status"`
 	YtDlpInstalled  bool          `json:"ytdlp_installed"`
 	YtDlpVersion    string        `json:"ytdlp_version"`
+	YtDlpStale      bool          `json:"ytdlp_stale"`
+	YtDlpWarning    string        `json:"ytdlp_warning,omitempty"`
 }
 
 // PortCheck represents a network port status check
@@ -125,8 +128,9 @@ type App struct {
 	holdingScreen *holdingscreen.Generator
 
 	// YouTube download manager (nil if yt-dlp not installed)
-	ytDownloader     *ytdl.Downloader
-	ytDownloadCancel func() // cancels the current YT download-wait goroutine
+	ytDownloader       *ytdl.Downloader
+	ytDownloadCancel   func() // cancels the current YT download-wait goroutine
+	ytDownloadCancelMu sync.Mutex
 
 	// BGM (Background Music) state — protected by stateMu
 	bgmSettings models.BGMSettings
@@ -174,6 +178,9 @@ type App struct {
 	// reloaded only if the position still hasn't moved on the following check.
 	watchdogStallSeen bool
 	watchdogStallPos  float64
+	// Consecutive watchdog ticks where a song is supposedly playing but mpv's
+	// time-pos has never left 0 (LoadFile "succeeded" but nothing is rendering).
+	watchdogZeroPosTicks int
 
 	// mDNS server for local discovery
 	mdnsServer *zeroconf.Server
@@ -352,9 +359,18 @@ VIDEO_PLAYER=mpv
 
 # YouTube Data API v3 key for search [admin panel]
 # Get one from https://console.cloud.google.com/
-# If empty, YouTube search is disabled
+# If empty, search falls back to yt-dlp (slower, no key required)
 # Default: (empty)
 YOUTUBE_API_KEY=
+
+# Path to the yt-dlp binary used for YouTube downloads and search
+# Leave empty to find yt-dlp on PATH. Set this if SongMartyn says yt-dlp is
+# missing even though it is installed: apps launched from Finder/Dock do NOT
+# inherit your shell PATH, so MacPorts (/opt/local/bin/yt-dlp) and Homebrew
+# (/opt/homebrew/bin/yt-dlp or /usr/local/bin/yt-dlp) installs are often
+# invisible unless the full path is given here.
+# Default: (empty)
+YTDLP_PATH=
 
 # -----------------------------------------------------------
 # Display
@@ -598,9 +614,18 @@ VIDEO_PLAYER=%s
 
 # YouTube Data API v3 key for search [admin panel]
 # Get one from https://console.cloud.google.com/
-# If empty, YouTube search is disabled
+# If empty, search falls back to yt-dlp (slower, no key required)
 # Default: (empty)
 YOUTUBE_API_KEY=%s
+
+# Path to the yt-dlp binary used for YouTube downloads and search
+# Leave empty to find yt-dlp on PATH. Set this if SongMartyn says yt-dlp is
+# missing even though it is installed: apps launched from Finder/Dock do NOT
+# inherit your shell PATH, so MacPorts (/opt/local/bin/yt-dlp) and Homebrew
+# (/opt/homebrew/bin/yt-dlp or /usr/local/bin/yt-dlp) installs are often
+# invisible unless the full path is given here.
+# Default: (empty)
+YTDLP_PATH=%s
 
 # -----------------------------------------------------------
 # Display
@@ -705,7 +730,7 @@ LAUNCH_BROWSER=%s
 		app.config.Port, app.config.HTTPPort, app.config.AdminPIN,
 		app.config.CertFile, app.config.KeyFile,
 		app.config.DataDir, app.config.VideoPlayer,
-		app.config.YouTubeAPIKey,
+		app.config.YouTubeAPIKey, app.config.YtDlpPath,
 		app.config.TargetDisplay, boolToConfig(app.config.AutoFullscreen), app.config.VideoQuality,
 		boolToConfig(app.config.PitchControlEnabled), boolToConfig(app.config.TempoControlEnabled),
 		boolToConfig(app.config.FairRotationEnabled), boolToConfig(app.config.ScrollingTickerEnabled),
@@ -879,6 +904,7 @@ func main() {
 		CertFile:      getEnv("TLS_CERT", "./certs/cert.pem"),
 		KeyFile:       getEnv("TLS_KEY", "./certs/key.pem"),
 		YouTubeAPIKey: getEnv("YOUTUBE_API_KEY", ""),
+		YtDlpPath:     getEnv("YTDLP_PATH", ""),
 		VideoPlayer:   getEnv("VIDEO_PLAYER", "mpv"),
 		LaunchBrowser: getEnvBool("LAUNCH_BROWSER", true),
 
@@ -1047,10 +1073,33 @@ func NewApp(config Config) (*App, error) {
 
 	// Initialize YouTube downloader (nil if yt-dlp not installed — YouTube queueing gracefully disabled)
 	ytCacheDir := filepath.Join(config.DataDir, "youtube-cache")
-	ytDownloader, err := ytdl.NewDownloader(ytCacheDir)
+	// YTDLP_PATH pins the binary (MacPorts/Homebrew bin dirs usually aren't on
+	// PATH when launched from Finder); empty means "find yt-dlp on PATH".
+	// The constructor also sweeps leftover .part/.fNNN fragment files.
+	ytDownloader, err := ytdl.NewDownloaderWithBinary(ytCacheDir, config.YtDlpPath)
 	if err != nil {
-		log.Printf("YouTube downloads disabled: %v", err)
-		// Continue without downloader — search still works, queueing will return an error
+		if config.YtDlpPath != "" {
+			log.Printf("YouTube downloads disabled: YTDLP_PATH=%q — %v", config.YtDlpPath, err)
+		} else {
+			log.Printf("YouTube downloads disabled: %v (set YTDLP_PATH in the config file if yt-dlp is installed outside PATH)", err)
+		}
+		// Continue without downloader — API-key search still works, queueing will return an error
+	} else {
+		// Two parallel downloads: enough to prefetch the next song while the
+		// current one finishes, without starving either on a party Wi-Fi link.
+		ytDownloader.SetMaxConcurrent(2)
+		vi := ytDownloader.CheckVersion()
+		switch {
+		case !vi.Installed:
+			log.Printf("WARNING: yt-dlp check failed: %s", vi.Warning)
+		case vi.Stale:
+			log.Printf("========================================================")
+			log.Printf("WARNING: yt-dlp %s at %s is STALE — YouTube downloads will", vi.Version, vi.Path)
+			log.Printf("         likely fail until it is updated. %s", vi.Warning)
+			log.Printf("========================================================")
+		default:
+			log.Printf("yt-dlp %s ready (%s)", vi.Version, vi.Path)
+		}
 	}
 
 	app := &App{
@@ -1118,6 +1167,19 @@ func NewApp(config Config) (*App, error) {
 					songID := "youtube:" + videoID
 					app.queue.UpdateVideoURL(songID, state.FilePath)
 				}
+				// A failed download sitting at the head of an idle queue would
+				// otherwise stay silent until the host presses Start: tell the
+				// adder and advance now. playCurrentSong handles the non-idle
+				// and wait-active cases itself.
+				if state.Status == ytdl.StatusFailed && app.isIdle() && !app.ytDownloadWaitActive() {
+					app.countdownMu.Lock()
+					cdActive := app.countdown.Active
+					app.countdownMu.Unlock()
+					if cur := app.queue.Current(); !cdActive && cur != nil && cur.ID == "youtube:"+videoID {
+						go app.handleSongLoadErrorReason(cur, state.Error)
+						return
+					}
+				}
 				app.broadcastState()
 				return
 			}
@@ -1180,13 +1242,8 @@ func (app *App) setupHandlers() {
 			return sess, &roomState
 		},
 
-		OnSearch: func(client *websocket.Client, query string) {
-			// TODO: Implement YouTube search via yt-dlp
-			log.Printf("Search request: %s", query)
-			if sess := client.GetSession(); sess != nil {
-				app.sessions.AddSearchHistory(sess.MartynKey, query)
-			}
-		},
+		// OnSearch intentionally unset: search runs over HTTP (/api/library/search,
+		// /api/youtube/search) and the frontend never sends a WS "search" message.
 
 		OnQueueAdd: func(client *websocket.Client, payload websocket.QueueAddPayload) {
 			songID := payload.SongID
@@ -1310,7 +1367,12 @@ func (app *App) setupHandlers() {
 			currentRemoved, _ := app.queue.Remove(songID)
 			log.Printf("Song removed from queue by %s", client.GetSession().DisplayName)
 
+			// Stop any yt-dlp work that no longer has a queue entry behind it.
+			app.cancelOrphanedDownload(songID)
+
 			if currentRemoved {
+				// The download-wait goroutine (if any) belongs to the removed song.
+				app.cancelYTDownloadWait()
 				// Stop current playback
 				app.mpv.StopPlayback()
 
@@ -1347,11 +1409,18 @@ func (app *App) setupHandlers() {
 		},
 
 		OnQueueClear: func(client *websocket.Client) {
+			// Remember which YouTube songs were pending so their downloads can
+			// be cancelled once nothing in the queue references them.
+			clearedIDs := app.activeQueueSongIDs()
 			if err := app.queue.Clear(); err != nil {
 				log.Printf("Failed to clear queue: %v", err)
 				return
 			}
 			log.Printf("Queue cleared by %s", client.GetSession().DisplayName)
+			app.cancelYTDownloadWait()
+			for _, id := range clearedIDs {
+				app.cancelOrphanedDownload(id)
+			}
 			// Stop current playback and show holding screen
 			app.mpv.StopPlayback()
 			app.showHoldingScreen()
@@ -1378,13 +1447,19 @@ func (app *App) setupHandlers() {
 			log.Printf("Skip requested by %s", client.GetSession().DisplayName)
 			// Get current singer before advancing queue
 			currentSingerKey := ""
+			skippedID := ""
 			if current := app.queue.Current(); current != nil {
 				currentSingerKey = current.AddedBy
+				skippedID = current.ID
 			}
+			// A pending download-wait for the skipped song must not auto-start it later
+			app.cancelYTDownloadWait()
 			app.mpv.StopPlayback()
 			app.setUserPaused(false)
 			app.setIdle(true) // Set idle before queue advance to prevent premature "Now Playing"
-			if next := app.queue.Skip(); next != nil {
+			next := app.queue.Skip()
+			app.cancelOrphanedDownload(skippedID)
+			if next != nil {
 				// Use countdown system for consistent transitions
 				app.startCountdown(currentSingerKey)
 			} else {
@@ -1763,10 +1838,7 @@ func (app *App) setupHandlers() {
 				log.Printf("Warning: failed to stop playback: %v", err)
 			}
 			// Cancel any pending YouTube download-wait so it can't auto-start the song
-			if app.ytDownloadCancel != nil {
-				app.ytDownloadCancel()
-				app.ytDownloadCancel = nil
-			}
+			app.cancelYTDownloadWait()
 			// Only move the current song to history if it was actually playing.
 			// Stopping while idle (holding screen / countdown) must not discard
 			// the upcoming song.
@@ -1887,6 +1959,9 @@ func (app *App) setupHandlers() {
 
 	// Queue change callback
 	app.queue.OnChange(func() {
+		// Any reorder/add/remove may change what plays next — make sure yt-dlp
+		// is working on the head of the queue first.
+		app.prioritizeDownloads()
 		app.broadcastState()
 		app.updateTicker()
 	})
@@ -1894,6 +1969,9 @@ func (app *App) setupHandlers() {
 	// mpv track end callback
 	app.mpv.OnTrackEnd(func() {
 		log.Println("Track ended - song finished playing")
+
+		// A download-wait goroutine for this song is moot now that it ended
+		app.cancelYTDownloadWait()
 
 		// Get the current singer before advancing
 		currentSong := app.queue.Current()
@@ -1973,13 +2051,13 @@ func (app *App) getRoomState() models.RoomState {
 	// Enrich YouTube songs with live download status
 	if app.ytDownloader != nil {
 		for i := range queueState.Songs {
-			if strings.HasPrefix(queueState.Songs[i].ID, "youtube:") {
-				videoID := strings.TrimPrefix(queueState.Songs[i].ID, "youtube:")
-				if state := app.ytDownloader.GetState(videoID); state != nil {
-					queueState.Songs[i].DownloadStatus = string(state.Status)
-					queueState.Songs[i].DownloadProgress = state.Progress
-				}
-			}
+			app.enrichDownloadInfo(&queueState.Songs[i])
+		}
+		// CurrentSong points into the queue manager's slice — copy before enriching.
+		if playerState.CurrentSong != nil {
+			cs := *playerState.CurrentSong
+			app.enrichDownloadInfo(&cs)
+			playerState.CurrentSong = &cs
 		}
 	}
 
@@ -2287,7 +2365,43 @@ func (app *App) evaluateHealth() []HealthInvariant {
 		Detail: fmt.Sprintf("queueEmpty=%v idle=%v", queueEmpty, idle),
 	})
 
+	// LoadFile "succeeded" but time-pos never leaves 0: mpv accepted the file
+	// yet is not rendering (seen with half-written yt-dlp output). Counted per
+	// watchdog tick in checkPlaybackHealth; 3 consecutive ticks = 15s.
+	app.watchdogMu.Lock()
+	zeroTicks := app.watchdogZeroPosTicks
+	app.watchdogMu.Unlock()
+	invs = append(invs, HealthInvariant{
+		Name: "playback_progressing",
+		Ok:   zeroTicks < 3,
+		Detail: fmt.Sprintf("position=%.1f zeroPosTicks=%d (limit 3) current=%v idle=%v ytWait=%v",
+			player.Position, zeroTicks, current != nil, idle, ytWaiting),
+	})
+
 	return invs
+}
+
+// playbackShouldBeProgressing reports whether a song is expected to be
+// advancing right now: current song, not idle, not paused by the user, no
+// countdown, mpv up, and not waiting on a yt-dlp download.
+func (app *App) playbackShouldBeProgressing() bool {
+	current := app.queue.Current()
+	if current == nil || app.isIdle() || app.isUserPaused() || !app.mpv.IsRunning() {
+		return false
+	}
+	app.countdownMu.Lock()
+	cdActive := app.countdown.Active
+	app.countdownMu.Unlock()
+	if cdActive {
+		return false
+	}
+	if strings.HasPrefix(current.ID, "youtube:") && app.ytDownloader != nil {
+		if st := app.ytDownloader.GetState(strings.TrimPrefix(current.ID, "youtube:")); st != nil &&
+			(st.Status == ytdl.StatusPending || st.Status == ytdl.StatusDownloading) {
+			return false // yt download wait — not a playback problem
+		}
+	}
+	return true
 }
 
 // checkPlaybackHealth is the watchdog's per-tick evaluation + recovery.
@@ -2304,6 +2418,22 @@ func (app *App) checkPlaybackHealth() {
 	}
 	app.watchdogLastCDActive = cd.Active
 	app.watchdogMu.Unlock()
+
+	// Track "time-pos stuck at 0 while a song should be playing" across ticks.
+	if app.playbackShouldBeProgressing() {
+		player, _ := app.mpv.GetState()
+		app.watchdogMu.Lock()
+		if player.Position == 0 {
+			app.watchdogZeroPosTicks++
+		} else {
+			app.watchdogZeroPosTicks = 0
+		}
+		app.watchdogMu.Unlock()
+	} else {
+		app.watchdogMu.Lock()
+		app.watchdogZeroPosTicks = 0
+		app.watchdogMu.Unlock()
+	}
 
 	// Recovery: walk invariants, handle the first failure. Handling one per tick
 	// prevents cascade effects (e.g. restarting mpv and immediately declaring
@@ -2358,6 +2488,26 @@ func (app *App) checkPlaybackHealth() {
 			go app.playCurrentSong()
 			return
 
+		case "playback_progressing":
+			// Soft first (3rd zero tick): the usual cause is a paused-at-0 load.
+			// Hard on the following tick: position still 0 after unpause → reload.
+			app.watchdogMu.Lock()
+			ticks := app.watchdogZeroPosTicks
+			if ticks > 3 {
+				app.watchdogZeroPosTicks = 0
+			}
+			app.watchdogMu.Unlock()
+			if ticks <= 3 {
+				app.logWatchdogEvent("playback_not_progressing", "soft", "song loaded but time-pos stuck at 0 for 15s — unpausing mpv")
+				if err := app.mpv.Play(); err != nil {
+					log.Printf("watchdog: unpause failed: %v", err)
+				}
+				return
+			}
+			app.logWatchdogEvent("playback_not_progressing", "hard", "time-pos still 0 after unpause — re-invoking playCurrentSong")
+			go app.playCurrentSong()
+			return
+
 		case "countdown_progressing":
 			app.logWatchdogEvent("countdown_stuck", "hard", "countdown seconds not decrementing — cancelling and advancing")
 			app.countdownMu.Lock()
@@ -2406,10 +2556,7 @@ func (app *App) recoverPlayback(action string) (string, error) {
 	case "nuclear":
 		app.logWatchdogEvent("admin_nuclear_reset", "nuclear", "admin requested nuclear reset")
 		// Cancel any pending download-wait
-		if app.ytDownloadCancel != nil {
-			app.ytDownloadCancel()
-			app.ytDownloadCancel = nil
-		}
+		app.cancelYTDownloadWait()
 		// Cancel any countdown
 		app.countdownMu.Lock()
 		app.cancelCountdownLocked()
@@ -2936,14 +3083,117 @@ func (app *App) prefetchUpcomingDownloads(n int) {
 		app.ytDownloader.StartDownload(videoID)
 		started++
 	}
+	app.prioritizeDownloads()
+}
+
+// prioritizeDownloads tells the yt-dlp scheduler to work on the current and
+// next YouTube songs ahead of anything else queued. Safe to call often; it is
+// a no-op when there is no downloader or no YouTube songs at the head.
+func (app *App) prioritizeDownloads() {
+	if app.ytDownloader == nil {
+		return
+	}
+	qs := app.queue.GetState()
+	ids := make([]string, 0, 2)
+	for i := qs.Position; i < len(qs.Songs) && len(ids) < 2; i++ {
+		if i < 0 {
+			continue
+		}
+		if strings.HasPrefix(qs.Songs[i].ID, "youtube:") {
+			ids = append(ids, strings.TrimPrefix(qs.Songs[i].ID, "youtube:"))
+		}
+	}
+	if len(ids) > 0 {
+		app.ytDownloader.Prioritize(ids...)
+	}
+}
+
+// activeQueueSongIDs returns the IDs of the current song and everything after
+// it (i.e. the entries that still have a download worth keeping alive).
+func (app *App) activeQueueSongIDs() []string {
+	qs := app.queue.GetState()
+	ids := make([]string, 0, len(qs.Songs))
+	start := qs.Position
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(qs.Songs); i++ {
+		ids = append(ids, qs.Songs[i].ID)
+	}
+	return ids
+}
+
+// cancelOrphanedDownload cancels the yt-dlp download for a YouTube song that
+// was just removed/skipped/cleared, unless another current-or-upcoming queue
+// entry still references the same video (the same track queued twice).
+func (app *App) cancelOrphanedDownload(songID string) {
+	if app.ytDownloader == nil || !strings.HasPrefix(songID, "youtube:") {
+		return
+	}
+	for _, id := range app.activeQueueSongIDs() {
+		if id == songID {
+			return // still wanted
+		}
+	}
+	videoID := strings.TrimPrefix(songID, "youtube:")
+	log.Printf("Cancelling yt-dlp download for %s (no longer in queue)", videoID)
+	app.ytDownloader.Cancel(videoID)
+}
+
+// enrichDownloadInfo copies live yt-dlp state onto a YouTube queue entry.
+func (app *App) enrichDownloadInfo(s *models.Song) {
+	if app.ytDownloader == nil || !strings.HasPrefix(s.ID, "youtube:") {
+		return
+	}
+	state := app.ytDownloader.GetState(strings.TrimPrefix(s.ID, "youtube:"))
+	if state == nil {
+		// Not tracked (cancelled/unknown): clear anything a previous
+		// enrichment left behind so skipped songs don't show a frozen progress.
+		s.DownloadStatus, s.DownloadProgress, s.DownloadPhase, s.DownloadETA, s.DownloadError = "", 0, "", 0, ""
+		return
+	}
+	s.DownloadStatus = string(state.Status)
+	s.DownloadProgress = state.Progress
+	s.DownloadPhase = string(state.Phase)
+	s.DownloadETA = state.ETASeconds
+	s.DownloadError = state.Error
+}
+
+// cancelYTDownloadWait stops the download-wait goroutine (if any) so that a
+// download finishing later cannot auto-start a song that has since been
+// skipped, removed, cleared, stopped or finished.
+func (app *App) cancelYTDownloadWait() {
+	app.ytDownloadCancelMu.Lock()
+	cancel := app.ytDownloadCancel
+	app.ytDownloadCancel = nil
+	app.ytDownloadCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// setYTDownloadWait registers a new download-wait cancel func, cancelling any
+// previous one.
+func (app *App) setYTDownloadWait(cancel func()) {
+	app.ytDownloadCancelMu.Lock()
+	prev := app.ytDownloadCancel
+	app.ytDownloadCancel = cancel
+	app.ytDownloadCancelMu.Unlock()
+	if prev != nil {
+		prev()
+	}
+}
+
+// ytDownloadWaitActive reports whether a download-wait goroutine is registered.
+func (app *App) ytDownloadWaitActive() bool {
+	app.ytDownloadCancelMu.Lock()
+	defer app.ytDownloadCancelMu.Unlock()
+	return app.ytDownloadCancel != nil
 }
 
 func (app *App) playCurrentSong() {
 	// Cancel any outstanding YouTube download-wait goroutine
-	if app.ytDownloadCancel != nil {
-		app.ytDownloadCancel()
-		app.ytDownloadCancel = nil
-	}
+	app.cancelYTDownloadWait()
 
 	// Stop BGM if active
 	app.stopBGM()
@@ -3013,16 +3263,28 @@ func (app *App) playCurrentSong() {
 			app.showHoldingScreen()
 			app.broadcastState()
 
-			// Ensure download is started
+			// Ensure download is started and at the front of the scheduler
 			app.ytDownloader.StartDownload(videoID)
+			app.prioritizeDownloads()
 
-			// Cancel any previous download-wait goroutine
-			if app.ytDownloadCancel != nil {
-				app.ytDownloadCancel()
-			}
+			// Register this wait (cancels any previous download-wait goroutine)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			app.ytDownloadCancel = cancel
+			app.setYTDownloadWait(cancel)
 			waitStart := time.Now()
+			waitingSongID := song.ID
+			waitingSong := *song // snapshot: the queue slice may be mutated while we wait
+
+			// stillCurrent reports whether the song we're waiting on is still the
+			// queue head. If it was skipped/removed/cleared while downloading, the
+			// wait must not start it (or skip whatever replaced it).
+			stillCurrent := func() bool {
+				cur := app.queue.Current()
+				if cur == nil || cur.ID != waitingSongID {
+					log.Printf("YouTube download-wait for %s: song no longer current — ignoring", videoID)
+					return false
+				}
+				return true
+			}
 
 			go func() {
 				defer cancel()
@@ -3032,9 +3294,9 @@ func (app *App) playCurrentSong() {
 				for {
 					select {
 					case <-ctx.Done():
-						if ctx.Err() == context.DeadlineExceeded {
+						if ctx.Err() == context.DeadlineExceeded && stillCurrent() {
 							log.Printf("YouTube download timed out for %s", videoID)
-							app.handleSongLoadError(song)
+							app.handleSongLoadErrorReason(&waitingSong, "download timed out after 10 minutes")
 							app.broadcastState()
 						}
 						// If cancelled (not timed out), another action took over — just exit silently
@@ -3047,8 +3309,10 @@ func (app *App) playCurrentSong() {
 								app.ytDownloader.StartDownload(videoID)
 								continue
 							}
-							song.VideoURL = fp
-							app.queue.UpdateVideoURL(song.ID, fp)
+							if !stillCurrent() {
+								return
+							}
+							app.queue.UpdateVideoURL(waitingSongID, fp)
 							app.setIdle(false)
 							app.playCurrentSong()
 							app.broadcastState()
@@ -3057,16 +3321,26 @@ func (app *App) playCurrentSong() {
 						st := app.ytDownloader.GetState(videoID)
 						if st != nil && st.Status == ytdl.StatusFailed {
 							log.Printf("YouTube download failed for %s: %s", videoID, st.Error)
-							app.handleSongLoadError(song)
-							app.broadcastState()
+							if stillCurrent() {
+								app.handleSongLoadError(&waitingSong)
+								app.broadcastState()
+							}
 							return
 						}
 						// Fail fast if yt-dlp never transitioned out of pending — usually
 						// means the binary crashed, is missing, or was rate-limited.
+						// Time spent merely waiting for a scheduler slot (PhaseQueued,
+						// behind the max-concurrent limit) does not count: the clock
+						// restarts when the job actually gets a slot.
+						if st != nil && st.Phase == ytdl.PhaseQueued {
+							waitStart = time.Now()
+						}
 						if st != nil && st.Status == ytdl.StatusPending && time.Since(waitStart) > 15*time.Second {
 							log.Printf("YouTube download stuck pending for %s (yt-dlp not progressing) — skipping", videoID)
-							app.handleSongLoadError(song)
-							app.broadcastState()
+							if stillCurrent() {
+								app.handleSongLoadErrorReason(&waitingSong, "yt-dlp did not start downloading (is it installed and up to date?)")
+								app.broadcastState()
+							}
 							return
 						}
 						// Periodic state rebroadcast so the frontend sees progress updates
@@ -3110,7 +3384,7 @@ func (app *App) playCurrentSong() {
 		log.Printf("Using CDG+Audio: cdg=%s, audio=%s", song.CDGPath, song.AudioPath)
 		if err := app.mpv.LoadCDG(song.CDGPath, song.AudioPath); err != nil {
 			log.Printf("Failed to load CDG '%s': %v", song.CDGPath, err)
-			app.handleSongLoadError(song)
+			app.handleSongLoadErrorReason(song, err.Error())
 		} else {
 			app.showSingerOverlay(singerName, song.Title)
 		}
@@ -3123,7 +3397,7 @@ func (app *App) playCurrentSong() {
 		log.Printf("Using vocal mix: instr=%s, vocal=%s, gain=%.2f", song.InstrPath, song.VocalPath, gain)
 		if err := app.mpv.SetVocalMix(song.InstrPath, song.VocalPath, gain); err != nil {
 			log.Printf("Failed to set vocal mix: %v", err)
-			app.handleSongLoadError(song)
+			app.handleSongLoadErrorReason(song, err.Error())
 		} else {
 			app.showSingerOverlay(singerName, song.Title)
 		}
@@ -3134,7 +3408,7 @@ func (app *App) playCurrentSong() {
 	app.mpv.SetPlayingSong(true) // Mark as song playback for end detection
 	if err := app.mpv.LoadFile(song.VideoURL); err != nil {
 		log.Printf("Failed to load file '%s': %v", song.VideoURL, err)
-		app.handleSongLoadError(song)
+		app.handleSongLoadErrorReason(song, err.Error())
 	} else {
 		app.mpv.StartPlaybackMonitor() // Start monitoring for song end
 		app.showSingerOverlay(singerName, song.Title)
@@ -3144,11 +3418,44 @@ func (app *App) playCurrentSong() {
 // handleSongLoadError handles recovery when a song fails to load
 // It advances to the next song or shows the holding screen if queue is empty
 func (app *App) handleSongLoadError(failedSong *models.Song) {
-	log.Printf("Skipping failed song: '%s' by '%s'", failedSong.Title, failedSong.Artist)
+	reason := ""
+	if app.ytDownloader != nil && strings.HasPrefix(failedSong.ID, "youtube:") {
+		if st := app.ytDownloader.GetState(strings.TrimPrefix(failedSong.ID, "youtube:")); st != nil && st.Error != "" {
+			reason = st.Error
+		}
+	}
+	app.handleSongLoadErrorReason(failedSong, reason)
+}
+
+// handleSongLoadErrorReason is handleSongLoadError with an explicit reason.
+// The person who queued the song is told why it was skipped — a silent skip
+// looks exactly like a bug from the guest's phone.
+func (app *App) handleSongLoadErrorReason(failedSong *models.Song, reason string) {
+	// Snapshot before Skip — the pointer may reference the queue's slice.
+	title, artist, addedBy, songID := failedSong.Title, failedSong.Artist, failedSong.AddedBy, failedSong.ID
+	log.Printf("Skipping failed song: '%s' by '%s' (%s)", title, artist, reason)
+
+	var msg string
+	if strings.HasPrefix(songID, "youtube:") {
+		if reason == "" {
+			reason = "download failed"
+		}
+		msg = fmt.Sprintf("Couldn't download %q: %s. Skipping.", title, reason)
+	} else if reason != "" {
+		msg = fmt.Sprintf("Couldn't play %q: %s. Skipping.", title, reason)
+	} else {
+		msg = fmt.Sprintf("Couldn't play %q. Skipping.", title)
+	}
+	if client := app.hub.FindClientByMartynKey(addedBy); client != nil {
+		app.hub.SendTo(client, websocket.MsgError, map[string]string{"message": msg})
+	} else {
+		log.Printf("Song failure for %s not delivered — adder %s is offline", songID, publicKeyRef(addedBy))
+	}
 
 	// Advance to next song in queue (Skip advances position)
 	app.setIdle(true) // Set idle before queue advance to prevent premature "Now Playing"
 	next := app.queue.Skip()
+	app.cancelOrphanedDownload(songID)
 	app.broadcastState()
 
 	// Check if there's another song to play
@@ -3251,7 +3558,7 @@ func (app *App) Run() {
 	mux.HandleFunc("/api/features", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"youtube_enabled":          app.config.YouTubeAPIKey != "",
+			"youtube_enabled":          app.config.YouTubeAPIKey != "" || app.ytDownloader != nil,
 			"admin_localhost_only":     app.admin.IsLocalhostOnly(),
 			"pitch_control_enabled":    app.config.PitchControlEnabled,
 			"tempo_control_enabled":    app.config.TempoControlEnabled,
@@ -3355,10 +3662,13 @@ func (app *App) Run() {
 	}
 
 	// Log YouTube status
-	if app.config.YouTubeAPIKey != "" {
-		log.Printf("YouTube search: enabled")
-	} else {
-		log.Printf("YouTube search: disabled (no API key)")
+	switch {
+	case app.config.YouTubeAPIKey != "":
+		log.Printf("YouTube search: enabled (Data API, yt-dlp fallback)")
+	case app.ytDownloader != nil:
+		log.Printf("YouTube search: enabled via yt-dlp (no API key; add YOUTUBE_API_KEY for faster search)")
+	default:
+		log.Printf("YouTube search: disabled (yt-dlp not installed)")
 	}
 
 	// Start HTTP redirect server in background
@@ -4059,15 +4369,95 @@ func (app *App) handleYouTubeSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if API key is configured
+	var (
+		results []YouTubeResult
+		source  string
+	)
 	if app.config.YouTubeAPIKey == "" {
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
-			"error": "YouTube search is not available",
-		})
-		return
+		// No Data API key: search through yt-dlp instead (slower, but works
+		// out of the box wherever downloads work).
+		if app.ytDownloader == nil {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{
+				"error": "YouTube search is not available",
+			})
+			return
+		}
+		var err error
+		results, err = app.ytdlpSearch(r.Context(), query)
+		if err != nil {
+			log.Printf("yt-dlp search failed: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+			json.NewEncoder(w).Encode(map[string]string{"message": "YouTube search failed"})
+			return
+		}
+		source = "yt-dlp"
+	} else {
+		apiResults, status, err := app.youtubeAPISearch(query)
+		switch {
+		case err == nil:
+			results = apiResults
+			source = "api"
+		case app.ytDownloader != nil:
+			// Quota exhausted / key revoked / network blip — fall back to yt-dlp
+			// so guests still get results rather than an error toast.
+			log.Printf("YouTube API search failed (%v) — falling back to yt-dlp", err)
+			results, err = app.ytdlpSearch(r.Context(), query)
+			if err != nil {
+				log.Printf("yt-dlp fallback search failed: %v", err)
+				w.WriteHeader(http.StatusBadGateway)
+				json.NewEncoder(w).Encode(map[string]string{"message": "YouTube search failed"})
+				return
+			}
+			source = "yt-dlp-fallback"
+		default:
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(map[string]string{"message": err.Error()})
+			return
+		}
+	}
+	if results == nil {
+		results = []YouTubeResult{}
 	}
 
+	// Log the search
+	ipAddress := getClientIP(r)
+	martynKey := r.URL.Query().Get("key")
+	app.library.LogSearch(query, "youtube", len(results), martynKey, ipAddress)
+
+	log.Printf("YouTube search (%s): %q returned %d results", source, query, len(results))
+	json.NewEncoder(w).Encode(results)
+}
+
+// ytdlpSearch runs a YouTube search through yt-dlp and maps the results into
+// the same shape the Data API path produces, so the frontend needs no changes.
+func (app *App) ytdlpSearch(ctx context.Context, query string) ([]YouTubeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	found, err := app.ytDownloader.Search(ctx, query, 20)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]YouTubeResult, 0, len(found))
+	for _, f := range found {
+		if f.ID == "" {
+			continue
+		}
+		results = append(results, YouTubeResult{
+			ID:           f.ID,
+			Title:        f.Title,
+			Channel:      f.Channel,
+			Duration:     f.DurationSeconds,
+			ThumbnailURL: f.Thumbnail,
+		})
+	}
+	return results, nil
+}
+
+// youtubeAPISearch queries the YouTube Data API v3. On failure it returns the
+// HTTP status the handler should respond with (when no fallback is available)
+// and a user-presentable error.
+func (app *App) youtubeAPISearch(query string) ([]YouTubeResult, int, error) {
 	// Build YouTube Data API search URL
 	searchURL := fmt.Sprintf(
 		"https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=20&q=%s&key=%s",
@@ -4079,26 +4469,20 @@ func (app *App) handleYouTubeSearch(w http.ResponseWriter, r *http.Request) {
 	resp, err := http.Get(searchURL)
 	if err != nil {
 		log.Printf("YouTube API request failed: %v", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"message": "YouTube API request failed"})
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("YouTube API request failed")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		log.Printf("YouTube API error (status %d): %s", resp.StatusCode, string(body))
-		w.WriteHeader(http.StatusBadGateway)
-		json.NewEncoder(w).Encode(map[string]string{"message": "YouTube API returned an error"})
-		return
+		return nil, http.StatusBadGateway, fmt.Errorf("YouTube API returned an error")
 	}
 
 	var searchResp YouTubeAPIResponse
 	if err := json.NewDecoder(resp.Body).Decode(&searchResp); err != nil {
 		log.Printf("Failed to parse YouTube API response: %v", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"message": "Failed to parse YouTube response"})
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("Failed to parse YouTube response")
 	}
 
 	// Collect video IDs to fetch durations
@@ -4146,14 +4530,7 @@ func (app *App) handleYouTubeSearch(w http.ResponseWriter, r *http.Request) {
 			ThumbnailURL: item.Snippet.Thumbnails.Medium.URL,
 		})
 	}
-
-	// Log the search
-	ipAddress := getClientIP(r)
-	martynKey := r.URL.Query().Get("key")
-	app.library.LogSearch(query, "youtube", len(results), martynKey, ipAddress)
-
-	log.Printf("YouTube search: %q returned %d results", query, len(results))
-	json.NewEncoder(w).Encode(results)
+	return results, http.StatusOK, nil
 }
 
 // getClientIP extracts the client IP address from the request
@@ -5218,7 +5595,7 @@ func (app *App) handlePlaybackHealth(w http.ResponseWriter, r *http.Request) {
 			"bgm_active":             app.isBGMActive(),
 			"countdown":              cd,
 			"mpv_running":            app.mpv.IsRunning(),
-			"yt_download_cancel_set": app.ytDownloadCancel != nil,
+			"yt_download_cancel_set": app.ytDownloadWaitActive(),
 		},
 		"events": app.recentWatchdogEvents(),
 	})
@@ -5505,8 +5882,16 @@ func (app *App) refreshDiagnostics() {
 	app.diagnostics.Displays = getConnectedDisplays()
 	app.diagnostics.FirewallEnabled, app.diagnostics.FirewallStatus = checkFirewallStatus()
 
-	// Check yt-dlp
-	if version, err := ytdl.CheckInstalled(); err == nil {
+	// Check yt-dlp (version + staleness when the downloader is available)
+	app.diagnostics.YtDlpStale = false
+	app.diagnostics.YtDlpWarning = ""
+	if app.ytDownloader != nil {
+		vi := app.ytDownloader.CheckVersion()
+		app.diagnostics.YtDlpInstalled = vi.Installed
+		app.diagnostics.YtDlpVersion = vi.Version
+		app.diagnostics.YtDlpStale = vi.Stale
+		app.diagnostics.YtDlpWarning = vi.Warning
+	} else if version, err := ytdl.CheckInstalled(); err == nil {
 		app.diagnostics.YtDlpInstalled = true
 		app.diagnostics.YtDlpVersion = version
 	} else {
@@ -5514,8 +5899,11 @@ func (app *App) refreshDiagnostics() {
 		app.diagnostics.YtDlpVersion = ""
 	}
 
-	log.Printf("Diagnostics refreshed: %d ports checked, %d displays found, yt-dlp=%v",
-		len(app.diagnostics.PortChecks), len(app.diagnostics.Displays), app.diagnostics.YtDlpInstalled)
+	log.Printf("Diagnostics refreshed: %d ports checked, %d displays found, yt-dlp=%v stale=%v",
+		len(app.diagnostics.PortChecks), len(app.diagnostics.Displays), app.diagnostics.YtDlpInstalled, app.diagnostics.YtDlpStale)
+	if app.diagnostics.YtDlpStale {
+		log.Printf("WARNING: yt-dlp is stale — %s", app.diagnostics.YtDlpWarning)
+	}
 }
 
 // getDiagnostics returns the cached diagnostics info
@@ -6045,6 +6433,8 @@ type YtDlpStatus struct {
 	Installed       bool   `json:"installed"`
 	Version         string `json:"version,omitempty"`
 	Path            string `json:"path,omitempty"`
+	Stale           bool   `json:"stale"`
+	Warning         string `json:"warning,omitempty"`
 	Error           string `json:"error,omitempty"`
 	Platform        string `json:"platform"`
 	InstallCommand  string `json:"install_command"`
@@ -6098,11 +6488,35 @@ func (app *App) handleYtDlpCheck(w http.ResponseWriter, r *http.Request) {
 		status.InstallMethod = "pip"
 	}
 
-	// Check if yt-dlp is installed
+	// Preferred: the live downloader knows the exact binary it runs and
+	// whether that version is too old to work with YouTube anymore.
+	if app.ytDownloader != nil {
+		vi := app.ytDownloader.CheckVersion()
+		status.Installed = vi.Installed
+		status.Version = vi.Version
+		status.Path = vi.Path
+		status.Stale = vi.Stale
+		status.Warning = vi.Warning
+		if !vi.Installed {
+			status.Error = vi.Warning
+			if status.Error == "" {
+				status.Error = "yt-dlp check failed"
+			}
+		}
+		json.NewEncoder(w).Encode(status)
+		return
+	}
+
+	// No downloader (yt-dlp wasn't found at startup): probe PATH / YTDLP_PATH now
 	ytdlpPath, err := exec.LookPath("yt-dlp")
+	if err != nil && app.config.YtDlpPath != "" {
+		if _, statErr := os.Stat(app.config.YtDlpPath); statErr == nil {
+			ytdlpPath, err = app.config.YtDlpPath, nil
+		}
+	}
 	if err != nil {
 		status.Installed = false
-		status.Error = "yt-dlp not found in PATH"
+		status.Error = "yt-dlp not found in PATH (set YTDLP_PATH in the config file if it is installed outside PATH, e.g. /opt/local/bin or /opt/homebrew/bin)"
 		json.NewEncoder(w).Encode(status)
 		return
 	}

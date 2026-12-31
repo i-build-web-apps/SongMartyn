@@ -33,7 +33,7 @@ The interface marked "Active" with a green badge is currently connected and work
     sections: [
       {
         heading: 'What is this?',
-        content: `The YouTube Data API lets your guests search for karaoke videos directly from YouTube. Without an API key, only your local song library will be searchable.`,
+        content: `The YouTube Data API lets your guests search for karaoke videos directly from YouTube. Without an API key, YouTube search still works through yt-dlp but takes a few seconds longer; the key makes it near-instant.`,
       },
       {
         heading: 'Getting an API Key',
@@ -174,7 +174,7 @@ After installing, use the "Install mpv" button to verify the installation. If it
         heading: 'What is this?',
         content: `yt-dlp is a free, open-source tool that downloads videos from YouTube. SongMartyn uses it to download YouTube search results so they can be played through mpv.
 
-Without yt-dlp installed, YouTube search still works but you won't be able to queue and play YouTube songs.`,
+If yt-dlp is installed, the YouTube tab is enabled for guests even without a YouTube API key — searches then go through yt-dlp itself, which is a little slower (a few seconds) than the Data API. Without yt-dlp, the YouTube tab is hidden.`,
       },
       {
         heading: 'Installation',
@@ -186,10 +186,29 @@ Without yt-dlp installed, YouTube search still works but you won't be able to qu
 - **Windows**: \`choco install yt-dlp\` or \`winget install yt-dlp\`
 - **Python (any OS)**: \`pip install yt-dlp\`
 
-After installing, restart SongMartyn and check the Diagnostics tab to verify it's detected.`,
+After installing, restart SongMartyn and check the Diagnostics tab to verify it's detected.
+
+**Installed but "not found"?** When SongMartyn is launched from Finder or a desktop shortcut it may not see Homebrew, MacPorts or pipx directories on PATH. Set \`YTDLP_PATH\` in the config to the full path of the binary (e.g. \`/opt/homebrew/bin/yt-dlp\` or \`/opt/local/bin/yt-dlp\`) and restart.`,
         links: [
           { label: 'yt-dlp GitHub', url: 'https://github.com/yt-dlp/yt-dlp' },
           { label: 'yt-dlp Installation Guide', url: 'https://github.com/yt-dlp/yt-dlp#installation' },
+        ],
+      },
+      {
+        heading: 'Keep yt-dlp updated',
+        content: `YouTube changes its site frequently. A yt-dlp build older than about 90 days typically stops working — downloads fail with \`HTTP Error 403: Forbidden\`. The Diagnostics tab shows an amber warning when your copy looks stale.
+
+Update with the same method you installed with:
+
+- **Standalone binary**: \`yt-dlp -U\`
+- **pip / pipx**: \`pip install -U yt-dlp\` or \`pipx upgrade yt-dlp\`
+- **Homebrew (macOS)**: \`brew upgrade yt-dlp\`
+- **MacPorts (macOS)**: \`sudo port selfupdate && sudo port upgrade yt-dlp\`
+- **Windows**: \`winget upgrade yt-dlp\` or \`choco upgrade yt-dlp\`
+
+**Debian/Ubuntu**: the \`apt\` package lags far behind upstream and is usually already too old. Prefer \`pipx install yt-dlp\` or download the release binary from GitHub.`,
+        links: [
+          { label: 'Latest yt-dlp release', url: 'https://github.com/yt-dlp/yt-dlp/releases/latest' },
         ],
       },
       {
@@ -205,8 +224,8 @@ Downloads are stored in the \`youtube-cache\` folder inside your data directory.
       {
         heading: 'Troubleshooting',
         content: `
-- **"yt-dlp not installed"**: Follow the installation steps above and restart
-- **Downloads fail**: Make sure yt-dlp is up to date (\`yt-dlp -U\`)
+- **"yt-dlp not installed"**: Follow the installation steps above and restart. If it *is* installed, set \`YTDLP_PATH\` (see Installation)
+- **Downloads fail with HTTP 403**: Your yt-dlp is out of date — see "Keep yt-dlp updated" above
 - **Slow downloads**: This depends on your internet connection speed
 - **Cache cleanup**: Delete files in the \`youtube-cache\` folder to free disk space`,
       },

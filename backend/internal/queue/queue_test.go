@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"database/sql"
 	"os"
 	"testing"
 	"time"
@@ -1126,5 +1127,312 @@ func TestShuffleSingleSong(t *testing.T) {
 	}
 	if state.Songs[0].Title != "Only Song" {
 		t.Error("Single song should remain unchanged after shuffle")
+	}
+}
+
+// =============================================================================
+// Persistence Regression Tests (entry-based schema)
+// =============================================================================
+
+// TestPersistenceDuplicateSongIDs reproduces the bug where the same song ID appearing
+// twice in the queue (once sung, once upcoming) collapsed to a single row on disk.
+func TestPersistenceDuplicateSongIDs(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "queue_test_*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	manager1, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sing song1, then song2 is skipped too, then song1 is re-added by another user
+	manager1.Add(createTestSong("song1", "Song One", "Artist", "user1"))
+	manager1.Add(createTestSong("song2", "Song Two", "Artist", "user2"))
+	manager1.Skip() // song1 -> history
+	manager1.Skip() // song2 -> history, queue exhausted (position 2)
+	manager1.Add(createTestSong("song1", "Song One", "Artist", "user3"))
+	manager1.Add(createTestSong("song3", "Song Three", "Artist", "user1"))
+
+	state := manager1.GetState()
+	if len(state.Songs) != 4 || state.Position != 2 {
+		t.Fatalf("Precondition failed: expected 4 songs at position 2, got %d at %d", len(state.Songs), state.Position)
+	}
+	if cur := manager1.Current(); cur == nil || cur.ID != "song1" || cur.AddedBy != "user3" {
+		t.Fatalf("Precondition failed: current should be the re-added song1 by user3, got %+v", cur)
+	}
+	manager1.Close()
+
+	// Reopen on the same DB file
+	manager2, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager2.Close()
+
+	state = manager2.GetState()
+	if len(state.Songs) != 4 {
+		t.Fatalf("Expected 4 entries after reload (both song1 copies), got %d", len(state.Songs))
+	}
+	if state.Position != 2 {
+		t.Errorf("Position should be preserved as 2, got %d", state.Position)
+	}
+
+	// Order must be preserved exactly
+	wantIDs := []string{"song1", "song2", "song1", "song3"}
+	wantBy := []string{"user1", "user2", "user3", "user1"}
+	for i := range wantIDs {
+		if state.Songs[i].ID != wantIDs[i] || state.Songs[i].AddedBy != wantBy[i] {
+			t.Errorf("Entry %d: want %s/%s, got %s/%s", i, wantIDs[i], wantBy[i], state.Songs[i].ID, state.Songs[i].AddedBy)
+		}
+	}
+
+	// Current must be the upcoming copy of song1, not nil
+	cur := manager2.Current()
+	if cur == nil {
+		t.Fatal("Current should not be nil after reload")
+	}
+	if cur.ID != "song1" || cur.AddedBy != "user3" {
+		t.Errorf("Current should be the upcoming song1 copy by user3, got %s/%s", cur.ID, cur.AddedBy)
+	}
+
+	// A song added after restart must be reachable
+	manager2.Add(createTestSong("song4", "Song Four", "Artist", "user2"))
+	manager2.Skip() // -> song3
+	manager2.Skip() // -> song4
+	if cur := manager2.Current(); cur == nil || cur.ID != "song4" {
+		t.Errorf("song4 should be reachable after restart, got %+v", cur)
+	}
+}
+
+// TestLoadClampsPosition verifies a stored position beyond the row count is clamped on load
+// and that a subsequently added song is reachable.
+func TestLoadClampsPosition(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "queue_test_*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	manager1, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager1.Add(createTestSong("song1", "Song One", "Artist", "user1"))
+	manager1.Add(createTestSong("song2", "Song Two", "Artist", "user1"))
+	manager1.Close()
+
+	// Corrupt the stored position (simulates the pre-fix collapsed-rows state)
+	db, err := sql.Open("sqlite", tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE queue_state SET position = 5 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	manager2, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager2.Close()
+
+	state := manager2.GetState()
+	if len(state.Songs) != 2 {
+		t.Fatalf("Expected 2 songs, got %d", len(state.Songs))
+	}
+	if state.Position != 2 {
+		t.Errorf("Position should be clamped to len(songs)=2, got %d", state.Position)
+	}
+	if !manager2.IsEmpty() {
+		t.Error("Queue should report exhausted after clamp")
+	}
+
+	// Newly added song must become current
+	manager2.Add(createTestSong("song3", "Song Three", "Artist", "user1"))
+	cur := manager2.Current()
+	if cur == nil || cur.ID != "song3" {
+		t.Fatalf("Song added after clamped load should be current, got %+v", cur)
+	}
+
+	// Negative position is clamped to 0
+	manager2.Close()
+	db, err = sql.Open("sqlite", tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE queue_state SET position = -3 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	manager3, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager3.Close()
+	if p := manager3.GetState().Position; p != 0 {
+		t.Errorf("Negative position should clamp to 0, got %d", p)
+	}
+}
+
+// TestMigrateLegacySchema builds the old song-keyed table by hand and verifies it is
+// migrated into the entry-based schema with order and position preserved.
+func TestMigrateLegacySchema(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "queue_test_*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	db, err := sql.Open("sqlite", tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE queue (
+			id TEXT PRIMARY KEY,
+			title TEXT,
+			artist TEXT,
+			duration INTEGER,
+			thumbnail_url TEXT,
+			video_url TEXT,
+			vocal_path TEXT,
+			instr_path TEXT,
+			vocal_assist TEXT DEFAULT 'OFF',
+			added_by TEXT,
+			added_at DATETIME,
+			queue_order INTEGER,
+			cdg_path TEXT DEFAULT '',
+			audio_path TEXT DEFAULT ''
+		)`,
+		`CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), position INTEGER DEFAULT 0)`,
+		`INSERT INTO queue_state (id, position) VALUES (1, 1)`,
+		// Inserted out of order on purpose; queue_order must win
+		`INSERT INTO queue (id, title, artist, duration, thumbnail_url, video_url, vocal_path, instr_path, vocal_assist, added_by, added_at, queue_order, cdg_path, audio_path)
+		 VALUES ('legacy3', 'Third', 'Artist C', 200, '', '/v/3.mp4', NULL, NULL, 'OFF', 'user3', '2025-01-01T00:00:03Z', 2, '/c/3.cdg', '/c/3.mp3')`,
+		`INSERT INTO queue (id, title, artist, duration, thumbnail_url, video_url, vocal_path, instr_path, vocal_assist, added_by, added_at, queue_order, cdg_path, audio_path)
+		 VALUES ('legacy1', 'First', 'Artist A', 180, '', '/v/1.mp4', '/vocals/1.wav', '/instr/1.wav', 'LOW', 'user1', '2025-01-01T00:00:01Z', 0, '', '')`,
+		`INSERT INTO queue (id, title, artist, duration, thumbnail_url, video_url, vocal_path, instr_path, vocal_assist, added_by, added_at, queue_order, cdg_path, audio_path)
+		 VALUES ('legacy2', 'Second', 'Artist B', 190, '', '/v/2.mp4', NULL, NULL, 'OFF', 'user2', '2025-01-01T00:00:02Z', 1, '', '')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("fixture: %v", err)
+		}
+	}
+	db.Close()
+
+	manager, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatalf("NewManager on legacy DB failed: %v", err)
+	}
+	defer manager.Close()
+
+	state := manager.GetState()
+	if len(state.Songs) != 3 {
+		t.Fatalf("Expected 3 migrated songs, got %d", len(state.Songs))
+	}
+	wantIDs := []string{"legacy1", "legacy2", "legacy3"}
+	for i, id := range wantIDs {
+		if state.Songs[i].ID != id {
+			t.Errorf("Migrated entry %d: want %s, got %s", i, id, state.Songs[i].ID)
+		}
+	}
+	if state.Position != 1 {
+		t.Errorf("Position should be preserved as 1, got %d", state.Position)
+	}
+	if cur := manager.Current(); cur == nil || cur.ID != "legacy2" {
+		t.Errorf("Current should be legacy2, got %+v", cur)
+	}
+
+	// Field fidelity
+	s1 := state.Songs[0]
+	if s1.Title != "First" || s1.Artist != "Artist A" || s1.Duration != 180 ||
+		s1.VideoURL != "/v/1.mp4" || s1.VocalPath != "/vocals/1.wav" || s1.InstrPath != "/instr/1.wav" ||
+		string(s1.VocalAssist) != "LOW" || s1.AddedBy != "user1" || s1.AddedAt.IsZero() {
+		t.Errorf("Migrated fields mismatch: %+v", s1)
+	}
+	s3 := state.Songs[2]
+	if s3.CDGPath != "/c/3.cdg" || s3.AudioPath != "/c/3.mp3" {
+		t.Errorf("CDG/audio paths not migrated: %+v", s3)
+	}
+
+	// New schema must be in place and legacy table gone
+	cols, err := tableColumns(manager.db, "queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cols["entry_id"] || !cols["ordinal"] {
+		t.Errorf("Migrated table should have entry_id and ordinal columns, got %v", cols)
+	}
+	var legacyCount int
+	manager.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='queue_legacy'`).Scan(&legacyCount)
+	if legacyCount != 0 {
+		t.Error("queue_legacy table should be dropped after migration")
+	}
+
+	// Duplicate song IDs now persist as separate entries after migration
+	manager.Add(createTestSong("legacy1", "First", "Artist A", "user9"))
+	manager.Close()
+
+	manager2, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager2.Close()
+	if n := len(manager2.GetState().Songs); n != 4 {
+		t.Errorf("Expected 4 entries after re-adding legacy1 and reloading, got %d", n)
+	}
+}
+
+// TestMigrateLegacySchemaClampsPosition verifies an out-of-range legacy position is clamped.
+func TestMigrateLegacySchemaClampsPosition(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "queue_test_*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	db, err := sql.Open("sqlite", tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Minimal very-old schema without cdg/audio columns
+	stmts := []string{
+		`CREATE TABLE queue (id TEXT PRIMARY KEY, title TEXT, artist TEXT, duration INTEGER, thumbnail_url TEXT, video_url TEXT, vocal_path TEXT, instr_path TEXT, vocal_assist TEXT, added_by TEXT, added_at DATETIME, queue_order INTEGER)`,
+		`CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), position INTEGER DEFAULT 0)`,
+		`INSERT INTO queue_state (id, position) VALUES (1, 5)`,
+		`INSERT INTO queue (id, title, artist, duration, thumbnail_url, video_url, vocal_assist, added_by, added_at, queue_order) VALUES ('a', 'A', 'X', 1, '', '', 'OFF', 'u', '2025-01-01T00:00:00Z', 0)`,
+		`INSERT INTO queue (id, title, artist, duration, thumbnail_url, video_url, vocal_assist, added_by, added_at, queue_order) VALUES ('b', 'B', 'X', 1, '', '', 'OFF', 'u', '2025-01-01T00:00:00Z', 1)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("fixture: %v", err)
+		}
+	}
+	db.Close()
+
+	manager, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatalf("NewManager on legacy DB failed: %v", err)
+	}
+	defer manager.Close()
+
+	state := manager.GetState()
+	if len(state.Songs) != 2 || state.Position != 2 {
+		t.Errorf("Expected 2 songs with position clamped to 2, got %d songs at %d", len(state.Songs), state.Position)
+	}
+
+	manager.Add(createTestSong("c", "C", "X", "u"))
+	if cur := manager.Current(); cur == nil || cur.ID != "c" {
+		t.Errorf("Song added after clamped migration should be current, got %+v", cur)
 	}
 }

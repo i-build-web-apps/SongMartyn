@@ -32,6 +32,45 @@ export interface Song {
   added_at: string;
   download_status?: 'pending' | 'downloading' | 'ready' | 'failed';
   download_progress?: number;
+  // Finer-grained yt-dlp state (optional — older servers only send status/progress)
+  download_phase?: DownloadPhase;
+  download_eta?: number;     // Seconds remaining, when yt-dlp reports one
+  download_error?: string;   // Last yt-dlp error line when phase/status is failed
+}
+
+export type DownloadPhase = 'queued' | 'video' | 'audio' | 'merging' | 'ready' | 'failed';
+
+// Clamp download_progress to a safe 0-100 integer (never NaN)
+export function downloadPercent(song: Pick<Song, 'download_progress'>): number {
+  const n = Number(song.download_progress);
+  return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(100, n))) : 0;
+}
+
+function formatEta(seconds?: number): string {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const s = Math.round(n);
+  return s < 60 ? `${s}s left` : `${Math.floor(s / 60)}m ${s % 60}s left`;
+}
+
+// Human-readable download state, phase-aware with graceful fallback to status.
+export function describeDownload(
+  song: Pick<Song, 'download_status' | 'download_progress' | 'download_phase' | 'download_eta' | 'download_error'>
+): string {
+  const { download_phase: phase, download_status: status } = song;
+  if (phase === 'failed' || status === 'failed') {
+    const err = (song.download_error || '').trim();
+    return err ? `Download failed: ${err} — skipping` : 'Download failed — skipping';
+  }
+  if (phase === 'ready' || status === 'ready') return 'Ready';
+  if (phase === 'merging') return 'Merging…';
+  if (phase === 'audio') return 'Downloading audio…';
+  const eta = formatEta(song.download_eta);
+  const pct = `${downloadPercent(song)}%${eta ? ` · ${eta}` : ''}`;
+  if (phase === 'video') return `Downloading video ${pct}`;
+  if (phase === 'queued' || status === 'pending') return 'Queued for download';
+  if (status === 'downloading') return `Downloading ${pct}`;
+  return '';
 }
 
 // Avatar custom colors (optional overrides)

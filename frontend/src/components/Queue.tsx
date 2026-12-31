@@ -1,6 +1,7 @@
 import { useRoomStore, selectQueue, selectQueuePosition, selectSession, selectActiveSessions, selectIdle, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { wsService } from '../services/websocket';
 import { buildAvatarUrl } from './AvatarCreator';
+import { describeDownload, downloadPercent } from '../types';
 import type { Song, PublicSession, AvatarConfig } from '../types';
 
 function formatDuration(seconds: number): string {
@@ -54,23 +55,33 @@ function YTBadge() {
 }
 
 // Download progress indicator for YouTube songs
-function DownloadIndicator({ status, progress }: { status?: string; progress?: number }) {
-  if (!status || status === 'ready') return null;
+function DownloadIndicator({ song }: { song: Song }) {
+  const { download_status: status, download_phase: phase } = song;
+  if (!status && !phase) return null;
 
-  if (status === 'failed') {
+  const label = describeDownload(song);
+  if (!label) return null;
+
+  if (phase === 'failed' || status === 'failed') {
     return (
-      <span className="text-red-400 text-xs">Download failed - will skip</span>
+      <span className="text-red-400 text-xs break-words">{label}</span>
     );
   }
 
-  if (status === 'pending') {
+  if (phase === 'ready' || status === 'ready') {
     return (
-      <span className="text-yellow-neon/60 text-xs">Queued for download...</span>
+      <span className="text-green-400/70 text-xs">{label}</span>
     );
   }
 
-  // downloading
-  const pct = Math.round(progress || 0);
+  if (phase === 'queued' || status === 'pending') {
+    return (
+      <span className="text-yellow-neon/60 text-xs">{label}</span>
+    );
+  }
+
+  // downloading (video / audio / merging)
+  const pct = downloadPercent(song);
   return (
     <div className="flex items-center gap-2 mt-1">
       <div className="flex-1 h-1 bg-matte-black rounded-full overflow-hidden">
@@ -79,7 +90,7 @@ function DownloadIndicator({ status, progress }: { status?: string; progress?: n
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="text-yellow-neon/80 text-xs tabular-nums">{pct}%</span>
+      <span className="text-yellow-neon/80 text-xs tabular-nums whitespace-nowrap">{label}</span>
     </div>
   );
 }
@@ -179,7 +190,7 @@ function QueueItem({ song, position, singerName, singerAvatar, canRemove }: Queu
                 cx="12" cy="12" r="10"
                 fill="none" stroke="currentColor" strokeWidth="2"
                 className="text-yellow-neon"
-                strokeDasharray={`${(song.download_progress || 0) * 0.628} 62.8`}
+                strokeDasharray={`${downloadPercent(song) * 0.628} 62.8`}
                 strokeLinecap="round"
                 transform="rotate(-90 12 12)"
               />
@@ -201,7 +212,7 @@ function QueueItem({ song, position, singerName, singerAvatar, canRemove }: Queu
           {singerName}
         </p>
         {/* Download progress bar */}
-        {isYouTube && <DownloadIndicator status={song.download_status} progress={song.download_progress} />}
+        {isYouTube && <DownloadIndicator song={song} />}
       </div>
 
       {/* Duration */}

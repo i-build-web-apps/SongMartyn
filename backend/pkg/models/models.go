@@ -59,6 +59,9 @@ type Song struct {
 	AddedAt          time.Time        `json:"added_at"`
 	DownloadStatus   string           `json:"download_status,omitempty"`   // pending/downloading/ready/failed
 	DownloadProgress float64          `json:"download_progress,omitempty"` // 0-100
+	DownloadPhase    string           `json:"download_phase,omitempty"`    // queued/video/audio/merging/ready/failed
+	DownloadETA      int              `json:"download_eta,omitempty"`      // Estimated seconds remaining
+	DownloadError    string           `json:"download_error,omitempty"`    // Last yt-dlp error, if failed
 }
 
 // AvatarColors represents custom color overrides for avatar parts

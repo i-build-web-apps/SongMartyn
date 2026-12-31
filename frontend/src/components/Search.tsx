@@ -292,7 +292,7 @@ export function Search() {
     if (activeTab === 'history') return 'No song history yet';
     if (activeTab === 'favorites') return 'No favorites yet - tap the heart on any song to save it!';
     if (activeTab === 'youtube' && !query) return 'Search YouTube for karaoke tracks...';
-    if (activeTab === 'youtube' && query) return 'No YouTube results found';
+    if (activeTab === 'youtube' && query) return 'No YouTube results';
     return '';
   };
 
@@ -371,8 +371,11 @@ export function Search() {
       <div className="flex-1 overflow-y-auto">
         <div className="p-4 space-y-2 max-w-2xl mx-auto">
           {isLoading ? (
-            <div className="flex items-center justify-center py-20">
+            <div className="flex flex-col items-center justify-center py-20 gap-4">
               <div className="w-10 h-10 border-3 border-yellow-neon border-t-transparent rounded-full animate-spin" />
+              {activeTab === 'youtube' && (
+                <p className="text-gray-400 text-sm">Searching YouTube… this can take a few seconds</p>
+              )}
             </div>
           ) : currentSongs.length === 0 ? (
             <div className="text-center py-20">

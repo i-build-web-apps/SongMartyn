@@ -50,7 +50,7 @@ SongMartyn transforms any computer with a TV into a professional karaoke setup. 
 ### Technical Highlights
 
 - **Bring Your Own Library** — MP4, MKV, MP3, CDG+MP3, and more
-- **YouTube Integration** — Search and queue YouTube karaoke videos (API key required)
+- **YouTube Integration** — Search and queue YouTube karaoke videos (needs yt-dlp; a YouTube Data API key is optional and makes search faster)
 - **Secure by Default** — HTTPS encryption, PIN-protected admin access
 - **Pitch & Tempo Control** — Adjust key and speed on the fly
 - **Scrolling Ticker** — Show upcoming singers on screen
@@ -155,7 +155,8 @@ Create a `.env` file for custom settings:
 ```env
 HTTPS_PORT=8443          # HTTPS port (default: 8443)
 ADMIN_PIN=               # Set for remote admin access
-YOUTUBE_API_KEY=         # Enable YouTube search
+YOUTUBE_API_KEY=         # Optional: faster YouTube search (yt-dlp search is used without it)
+YTDLP_PATH=              # Optional: full path to yt-dlp if it is not on PATH
 BGM_ENABLED=true         # Background music when idle
 ```
 

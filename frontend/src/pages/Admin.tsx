@@ -1662,6 +1662,8 @@ interface DiagnosticsInfo {
   firewall_status: string;
   ytdlp_installed: boolean;
   ytdlp_version: string;
+  ytdlp_stale?: boolean;   // installed but older than ~90 days (YouTube breaks old builds)
+  ytdlp_warning?: string;  // human-readable reason when stale
 }
 
 interface ServerSettings {
@@ -2194,25 +2196,41 @@ function DiagnosticsTab() {
               <div className="bg-matte-black p-3 rounded-lg">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
-                    <div className={`w-2.5 h-2.5 rounded-full ${diagnostics.ytdlp_installed ? 'bg-green-500' : 'bg-red-500'}`} />
+                    <div className={`w-2.5 h-2.5 rounded-full ${
+                      !diagnostics.ytdlp_installed ? 'bg-red-500'
+                        : diagnostics.ytdlp_stale ? 'bg-amber-400'
+                          : 'bg-green-500'
+                    }`} />
                     <span className="text-white">
                       {diagnostics.ytdlp_installed ? `yt-dlp v${diagnostics.ytdlp_version}` : 'yt-dlp not found'}
                     </span>
+                    {diagnostics.ytdlp_installed && diagnostics.ytdlp_stale && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-xs">Update available</span>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowYtDlpSetup(true)}
-                    className="px-3 py-1.5 bg-blue-500/20 text-blue-400 rounded-lg text-xs hover:bg-blue-500/30 transition-colors flex items-center gap-1.5"
+                    className={`px-3 py-1.5 rounded-lg text-xs transition-colors flex items-center gap-1.5 ${
+                      diagnostics.ytdlp_installed && diagnostics.ytdlp_stale
+                        ? 'bg-amber-400/20 text-amber-300 hover:bg-amber-400/30'
+                        : 'bg-blue-500/20 text-blue-400 hover:bg-blue-500/30'
+                    }`}
                   >
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                     </svg>
-                    {diagnostics.ytdlp_installed ? 'Details' : 'Install yt-dlp'}
+                    {!diagnostics.ytdlp_installed ? 'Install yt-dlp' : diagnostics.ytdlp_stale ? 'How to update' : 'Details'}
                   </button>
                 </div>
                 {!diagnostics.ytdlp_installed && (
                   <p className="text-gray-500 text-xs mt-2">
-                    YouTube search works without yt-dlp, but queueing YouTube songs requires it for downloading.
+                    YouTube search and downloads both need yt-dlp. Install it to enable the YouTube tab for guests.
+                  </p>
+                )}
+                {diagnostics.ytdlp_installed && diagnostics.ytdlp_stale && (
+                  <p className="text-amber-300/80 text-xs mt-2">
+                    {diagnostics.ytdlp_warning || 'This yt-dlp build is old. YouTube changes often and outdated versions usually fail with HTTP 403 — update it to keep downloads working.'}
                   </p>
                 )}
               </div>
