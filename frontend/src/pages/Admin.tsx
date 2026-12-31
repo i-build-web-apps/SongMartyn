@@ -126,9 +126,9 @@ function KickBlockModal({ client, onClose }: {
   const handleSubmit = async () => {
     setIsProcessing(true);
     if (action === 'kick') {
-      await kickClient(client.martyn_key, reason);
+      await kickClient(client.public_id, reason);
     } else {
-      await blockClient(client.martyn_key, blockDuration, reason);
+      await blockClient(client.public_id, blockDuration, reason);
     }
     setIsProcessing(false);
     onClose();
@@ -258,12 +258,12 @@ function EditNameModal({ client, onClose }: {
 
     // Update name if changed
     if (newName !== client.display_name) {
-      await setClientName(client.martyn_key, newName);
+      await setClientName(client.public_id, newName);
     }
 
     // Update lock status if changed
     if (lockName !== client.name_locked) {
-      await setClientNameLock(client.martyn_key, lockName);
+      await setClientNameLock(client.public_id, lockName);
     }
 
     setIsProcessing(false);
@@ -482,8 +482,8 @@ function ClientCard({ client, onClick }: {
   client: ClientInfo;
   onClick: () => void;
 }) {
-  // Get last 4 chars of martyn_key as short ID
-  const shortId = client.martyn_key.slice(-4).toUpperCase();
+  // Get last 4 chars of public_id as short ID
+  const shortId = client.public_id.slice(-4).toUpperCase();
 
   return (
     <button
@@ -561,29 +561,29 @@ function ClientDetailsModal({ client, onClose }: {
   const [showEditName, setShowEditName] = useState(false);
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
 
-  const shortId = client.martyn_key.slice(-4).toUpperCase();
+  const shortId = client.public_id.slice(-4).toUpperCase();
 
   const handleToggleAdmin = async () => {
     if (client.is_admin) {
-      await setAdminStatus(client.martyn_key, false);
+      await setAdminStatus(client.public_id, false);
     } else {
       setShowAdminConfirm(true);
     }
   };
 
   const handleToggleAFK = async () => {
-    await setAFKStatus(client.martyn_key, !client.is_afk);
+    await setAFKStatus(client.public_id, !client.is_afk);
   };
 
   const handleUnblock = async () => {
     if (confirm(`Unblock ${client.display_name}?`)) {
-      await unblockClient(client.martyn_key);
+      await unblockClient(client.public_id);
       onClose();
     }
   };
 
   const handleToggleNameLock = async () => {
-    await setClientNameLock(client.martyn_key, !client.name_locked);
+    await setClientNameLock(client.public_id, !client.name_locked);
   };
 
   if (showKickBlock) {
@@ -599,7 +599,7 @@ function ClientDetailsModal({ client, onClose }: {
       <AdminConfirmModal
         client={client}
         onConfirm={async () => {
-          await setAdminStatus(client.martyn_key, true);
+          await setAdminStatus(client.public_id, true);
           setShowAdminConfirm(false);
         }}
         onClose={() => setShowAdminConfirm(false)}
@@ -807,7 +807,7 @@ function ClientList() {
                   </div>
                   {onlineClients.map((client) => (
                     <ClientCard
-                      key={client.martyn_key}
+                      key={client.public_id}
                       client={client}
                       onClick={() => setSelectedClient(client)}
                     />
@@ -823,7 +823,7 @@ function ClientList() {
                   </div>
                   {offlineClients.map((client) => (
                     <ClientCard
-                      key={client.martyn_key}
+                      key={client.public_id}
                       client={client}
                       onClick={() => setSelectedClient(client)}
                     />
@@ -839,7 +839,7 @@ function ClientList() {
                   </div>
                   {blockedClients.map((client) => (
                     <ClientCard
-                      key={client.martyn_key}
+                      key={client.public_id}
                       client={client}
                       onClick={() => setSelectedClient(client)}
                     />
@@ -3366,9 +3366,9 @@ function QueueManagement() {
     wsService.queueShuffle();
   };
 
-  // Helper to get display name from MartynKey
+  // Helper to get display name from a public_id
   const getSingerName = (martynKey: string): string => {
-    const client = clients.find((c) => c.martyn_key === martynKey);
+    const client = clients.find((c) => c.public_id === martynKey);
     return client?.display_name || 'Unknown';
   };
 
@@ -3797,9 +3797,9 @@ function QueueManagement() {
               >
                 <option value="">-- Select a singer --</option>
                 {clients.map((client) => (
-                  <option key={client.martyn_key} value={client.martyn_key}>
-                    {client.display_name || client.martyn_key.slice(0, 8)}
-                    {client.martyn_key === requeueModal.song.added_by && ' (original)'}
+                  <option key={client.public_id} value={client.public_id}>
+                    {client.display_name || client.public_id.slice(0, 8)}
+                    {client.public_id === requeueModal.song.added_by && ' (original)'}
                   </option>
                 ))}
               </select>
@@ -4140,9 +4140,9 @@ export function Admin() {
     wsService.adminToggleBGM();
   };
 
-  // Helper to get singer name from MartynKey
+  // Helper to get singer name from a public_id
   const getSingerName = (martynKey: string): string => {
-    const client = clients.find((c) => c.martyn_key === martynKey);
+    const client = clients.find((c) => c.public_id === martynKey);
     return client?.display_name || 'Unknown';
   };
 

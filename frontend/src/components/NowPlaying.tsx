@@ -1,10 +1,10 @@
 import { useRoomStore, selectCurrentSong, selectIsPlaying, selectActiveSessions, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { buildAvatarUrl } from './AvatarCreator';
-import type { Session, AvatarConfig } from '../types';
+import type { PublicSession, AvatarConfig } from '../types';
 
-// Helper to get session info from martyn_key
-function getSingerInfo(addedBy: string, sessions: Session[]): { name: string; avatarConfig?: AvatarConfig } {
-  const session = sessions.find(s => s.martyn_key === addedBy);
+// Helper to get session info from a song's added_by (a public_id)
+function getSingerInfo(addedBy: string, sessions: PublicSession[]): { name: string; avatarConfig?: AvatarConfig } {
+  const session = sessions.find(s => s.public_id === addedBy);
   return {
     name: session?.display_name || 'Unknown Singer',
     avatarConfig: session?.avatar_config,

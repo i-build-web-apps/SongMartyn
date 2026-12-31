@@ -134,9 +134,11 @@ func (c *Client) rateLimit() bool {
 	return oldest != 0 && (now-oldest) < 1000
 }
 
-// ClientInfo contains client connection info for admin display
+// ClientInfo contains client connection info for admin display.
+// It carries the PublicID (never the MartynKey) so even admin clients cannot
+// impersonate another user; the server resolves PublicIDs back to keys.
 type ClientInfo struct {
-	MartynKey     string               `json:"martyn_key"`
+	PublicID      string               `json:"public_id"`
 	DisplayName   string               `json:"display_name"`
 	DeviceName    string               `json:"device_name"`
 	DeviceType    string               `json:"device_type"`    // mobile, tablet, desktop
@@ -151,6 +153,9 @@ type ClientInfo struct {
 	AvatarConfig  *models.AvatarConfig `json:"avatar_config,omitempty"`
 	NameLocked    bool                 `json:"name_locked"`
 }
+
+// Admin payloads below keep the wire name "martyn_key" for compatibility, but
+// clients send the target's PublicID; main.go resolves it via sessions.ResolveKey.
 
 // AdminSetAdminPayload is the payload for setting admin status
 type AdminSetAdminPayload struct {
@@ -1119,7 +1124,7 @@ func (h *Hub) GetConnectedClients() []ClientInfo {
 			// Parse device info from user agent
 			deviceInfo := device.ParseUserAgent(client.userAgent)
 			clients = append(clients, ClientInfo{
-				MartynKey:     client.session.MartynKey,
+				PublicID:      client.session.PublicID,
 				DisplayName:   client.session.DisplayName,
 				DeviceName:    client.session.DeviceName,
 				DeviceType:    deviceInfo.Type,

@@ -560,3 +560,78 @@ func TestFlushSessions(t *testing.T) {
 		t.Errorf("Expected 0 sessions after flush, got %d", manager.GetSessionCount())
 	}
 }
+
+func TestPublicIDFor(t *testing.T) {
+	id := PublicIDFor("11111111-2222-3333-4444-555555555555")
+	if len(id) != 16 {
+		t.Fatalf("expected 16-char public id, got %q (%d)", id, len(id))
+	}
+	if id != PublicIDFor("11111111-2222-3333-4444-555555555555") {
+		t.Fatal("PublicIDFor must be deterministic")
+	}
+	if id == PublicIDFor("11111111-2222-3333-4444-555555555556") {
+		t.Fatal("different keys must not collide")
+	}
+	if PublicIDFor("") != "" {
+		t.Fatal("empty key must map to empty id")
+	}
+}
+
+func TestResolveKeyRoundTrip(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "session_test_*.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	manager, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	sess := manager.GetOrCreate("", "Singer")
+	if sess.PublicID == "" || sess.PublicID != PublicIDFor(sess.MartynKey) {
+		t.Fatalf("new session must carry PublicID, got %q", sess.PublicID)
+	}
+
+	if got := manager.ResolveKey(sess.PublicID); got != sess.MartynKey {
+		t.Fatalf("ResolveKey(public id) = %q, want raw key", got)
+	}
+	if got := manager.ResolveKey(sess.MartynKey); got != sess.MartynKey {
+		t.Fatalf("ResolveKey(raw key) = %q, want raw key", got)
+	}
+	if got := manager.ResolveKey("0123456789abcdef"); got != "" {
+		t.Fatalf("ResolveKey(unknown) = %q, want empty", got)
+	}
+	if got := manager.GetByPublicID(sess.PublicID); got == nil || got.MartynKey != sess.MartynKey {
+		t.Fatal("GetByPublicID must return the session")
+	}
+
+	// Handshaking with a public id must NOT restore the session (no escalation)
+	other := manager.GetOrCreate(sess.PublicID, "")
+	if other.MartynKey == sess.MartynKey {
+		t.Fatal("public id must not be accepted as a handshake credential")
+	}
+
+	// Sessions loaded from SQLite get a PublicID and are resolvable
+	manager.Close()
+	reloaded, err := NewManager(tmpFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	if got := reloaded.ResolveKey(sess.PublicID); got != sess.MartynKey {
+		t.Fatalf("after reload ResolveKey(public id) = %q, want raw key", got)
+	}
+
+	// Blocked users without a session row are still resolvable for unblock
+	blockedKey := "99999999-8888-7777-6666-555555555555"
+	if err := reloaded.BlockUser(blockedKey, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.ResolveKey(PublicIDFor(blockedKey)); got != blockedKey {
+		t.Fatalf("ResolveKey(blocked public id) = %q, want %q", got, blockedKey)
+	}
+}

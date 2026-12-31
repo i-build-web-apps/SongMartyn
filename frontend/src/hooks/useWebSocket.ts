@@ -23,7 +23,7 @@ function checkNextUpNotification(store: ReturnType<typeof useRoomStore.getState>
   if (!nextSong) return;
 
   // Only notify if it's the current user's song
-  if (nextSong.added_by !== session.martyn_key) {
+  if (nextSong.added_by !== session.public_id) {
     lastNotifiedNextUpId = null;
     return;
   }

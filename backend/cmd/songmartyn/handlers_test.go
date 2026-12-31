@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"songmartyn/pkg/models"
 )
 
 // TestDiagnosticsEndpointGET tests GET /api/admin/diagnostics returns cached diagnostics
@@ -268,5 +271,65 @@ func TestDiagnosticsInfoStructure(t *testing.T) {
 	}
 	if result["firewall_status"].(string) != "enabled" {
 		t.Errorf("Expected firewall_status 'enabled', got %v", result["firewall_status"])
+	}
+}
+
+// TestPublicRoomStateHidesMartynKeys ensures the broadcast RoomState never
+// carries a raw martyn_key (the handshake credential) in any field.
+func TestPublicRoomStateHidesMartynKeys(t *testing.T) {
+	const keyA = "aaaaaaaa-1111-2222-3333-444444444444"
+	const keyB = "bbbbbbbb-1111-2222-3333-444444444444"
+
+	songs := []models.Song{
+		{ID: "s1", Title: "One", AddedBy: keyA},
+		{ID: "s2", Title: "Two", AddedBy: keyB},
+		{ID: "s3", Title: "Legacy", AddedBy: models.PublicIDFor(keyA)}, // already projected
+	}
+	queue := models.QueueState{Songs: songs, Position: 0}
+	player := models.PlayerState{CurrentSong: &songs[0]}
+	sessions := []models.Session{
+		{MartynKey: keyA, PublicID: models.PublicIDFor(keyA), DisplayName: "A", IsAdmin: true, SearchHistory: []string{"secret search"}},
+		{MartynKey: keyB, DisplayName: "B"}, // PublicID unset: Public() must derive it
+	}
+	countdown := models.CountdownState{Active: true, NextSongID: "s2", NextSingerKey: keyB}
+
+	state := publicRoomState(player, queue, sessions, countdown, models.PlaybackConfig{})
+
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(data)
+	for _, secret := range []string{"martyn_key", keyA, keyB, "secret search"} {
+		if strings.Contains(js, secret) {
+			t.Fatalf("broadcast RoomState leaks %q:\n%s", secret, js)
+		}
+	}
+	if !strings.Contains(js, `"public_id":"`+models.PublicIDFor(keyA)+`"`) {
+		t.Fatalf("expected public_id in RoomState:\n%s", js)
+	}
+
+	if state.Queue.Songs[0].AddedBy != models.PublicIDFor(keyA) || state.Queue.Songs[1].AddedBy != models.PublicIDFor(keyB) {
+		t.Fatalf("queue added_by not projected: %+v", state.Queue.Songs)
+	}
+	if state.Queue.Songs[2].AddedBy != models.PublicIDFor(keyA) {
+		t.Fatal("already-public added_by must pass through unchanged")
+	}
+	if state.Player.CurrentSong.AddedBy != models.PublicIDFor(keyA) {
+		t.Fatal("player.current_song.added_by not projected")
+	}
+	if state.Countdown.NextSingerKey != models.PublicIDFor(keyB) {
+		t.Fatal("countdown.next_singer_key not projected")
+	}
+	if state.Sessions[1].PublicID != models.PublicIDFor(keyB) {
+		t.Fatal("Session.Public() must derive PublicID when unset")
+	}
+
+	// The queue's own songs must be untouched (raw keys stay internal)
+	if songs[0].AddedBy != keyA || songs[1].AddedBy != keyB {
+		t.Fatal("publicRoomState must not mutate the queue's songs")
+	}
+	if player.CurrentSong.AddedBy != keyA {
+		t.Fatal("publicRoomState must not mutate the caller's current song")
 	}
 }

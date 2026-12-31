@@ -1,7 +1,7 @@
 import { useRoomStore, selectQueue, selectQueuePosition, selectSession, selectActiveSessions, selectIdle, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { wsService } from '../services/websocket';
 import { buildAvatarUrl } from './AvatarCreator';
-import type { Song, Session, AvatarConfig } from '../types';
+import type { Song, PublicSession, AvatarConfig } from '../types';
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -9,9 +9,9 @@ function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-// Helper to get session info from martyn_key
-function getSingerInfo(addedBy: string, sessions: Session[]): { name: string; avatarConfig?: AvatarConfig } {
-  const session = sessions.find(s => s.martyn_key === addedBy);
+// Helper to get session info from a song's added_by (a public_id)
+function getSingerInfo(addedBy: string, sessions: PublicSession[]): { name: string; avatarConfig?: AvatarConfig } {
+  const session = sessions.find(s => s.public_id === addedBy);
   return {
     name: session?.display_name || 'Unknown Singer',
     avatarConfig: session?.avatar_config,
@@ -244,7 +244,7 @@ export function Queue() {
   // Singer mode: show Start button when it's this user's turn
   const showSingerStart = countdown.active
     && playbackConfig.mode === 'singer'
-    && session?.martyn_key === countdown.next_singer_key;
+    && session?.public_id === countdown.next_singer_key;
 
   const noContent = !currentSong && upcomingSongs.length === 0 && !showSingerStart;
 
@@ -309,7 +309,7 @@ export function Queue() {
           <div className="space-y-2">
             {upcomingSongs.map((song, displayIndex) => {
               const singerInfo = getSingerInfo(song.added_by, sessions);
-              const isOwnSong = session?.martyn_key === song.added_by;
+              const isOwnSong = session?.public_id === song.added_by;
 
               return (
                 <QueueItem

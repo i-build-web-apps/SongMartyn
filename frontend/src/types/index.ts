@@ -55,9 +55,12 @@ export interface AvatarConfig {
   colors?: AvatarColors; // Optional custom colors
 }
 
-// Session (The Martyn Handshake)
+// Session (The Martyn Handshake) - only ever received for *our own* session
+// via `welcome.session`. `martyn_key` is the secret credential; `public_id`
+// is the broadcast-safe identifier used everywhere else.
 export interface Session {
   martyn_key: string;
+  public_id: string;
   display_name: string;
   avatar_id?: string;
   avatar_config?: AvatarConfig;
@@ -77,9 +80,23 @@ export interface Session {
   name_locked: boolean;
 }
 
-// Client info for admin display
+// Broadcast-safe projection of another user's session (room_state.sessions[]).
+// Never contains martyn_key.
+export interface PublicSession {
+  public_id: string;
+  display_name: string;
+  avatar_id?: string;
+  avatar_config?: AvatarConfig;
+  favorites: string[];
+  is_admin: boolean;
+  is_online: boolean;
+  is_afk: boolean;
+  name_locked: boolean;
+}
+
+// Client info for admin display (identified by public_id; server resolves it)
 export interface ClientInfo {
-  martyn_key: string;
+  public_id: string;
   display_name: string;
   device_name: string;
   device_type: string;    // mobile, tablet, desktop
@@ -148,14 +165,14 @@ export interface CountdownState {
   active: boolean;
   seconds_remaining: number;
   next_song_id: string;
-  next_singer_key: string;
+  next_singer_key: string; // public_id of next singer
 }
 
 // Room state (full sync)
 export interface RoomState {
   player: PlayerState;
   queue: QueueState;
-  sessions: Session[];
+  sessions: PublicSession[];
   countdown: CountdownState;
   playback: PlaybackConfig;
 }
@@ -229,6 +246,7 @@ export interface AdminAuthResponse {
   is_local: boolean;
 }
 
+// Admin payloads: `martyn_key` is the wire name, but the value is the target's public_id
 export interface AdminSetAdminPayload {
   martyn_key: string;
   is_admin: boolean;

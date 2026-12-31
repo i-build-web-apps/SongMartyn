@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 // PlaybackMode represents how songs are started between singers
 type PlaybackMode string
@@ -51,7 +55,7 @@ type Song struct {
 	VocalAssist      VocalAssistLevel `json:"vocal_assist"`
 	KeyChange        int              `json:"key_change"`   // Semitones (-12 to +12)
 	TempoChange      float64          `json:"tempo_change"` // Speed multiplier (0.5 to 2.0, 1.0 = normal)
-	AddedBy          string           `json:"added_by"`     // MartynKey of who added it
+	AddedBy          string           `json:"added_by"`     // Internally the MartynKey of who added it; projected to a PublicID before broadcast
 	AddedAt          time.Time        `json:"added_at"`
 	DownloadStatus   string           `json:"download_status,omitempty"`   // pending/downloading/ready/failed
 	DownloadProgress float64          `json:"download_progress,omitempty"` // 0-100
@@ -78,9 +82,36 @@ type AvatarConfig struct {
 	Colors *AvatarColors `json:"colors,omitempty"` // Optional custom colors
 }
 
+// PublicIDFor derives a non-secret, stable identifier from a MartynKey:
+// the first 16 hex chars of sha256(key). It is safe to broadcast to every
+// client and cannot be reversed into the key.
+func PublicIDFor(martynKey string) string {
+	if martynKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(martynKey))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// IsPublicID reports whether s is shaped like a PublicIDFor result
+// (exactly 16 lowercase hex chars) rather than a raw UUID MartynKey.
+func IsPublicID(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // Session represents a connected client session (The Martyn Handshake)
 type Session struct {
-	MartynKey     string           `json:"martyn_key"` // UUID
+	MartynKey     string           `json:"martyn_key"` // UUID - secret; only ever sent to its own client
+	PublicID      string           `json:"public_id"`  // PublicIDFor(MartynKey) - safe to broadcast
 	DisplayName   string           `json:"display_name"`
 	AvatarID      string           `json:"avatar_id,omitempty"`     // Legacy pixel avatar identifier
 	AvatarConfig  *AvatarConfig    `json:"avatar_config,omitempty"` // Multiavatar configuration
@@ -98,6 +129,40 @@ type Session struct {
 	IsOnline   bool   `json:"is_online"`   // Currently connected
 	IsAFK      bool   `json:"is_afk"`      // Away from keyboard
 	NameLocked bool   `json:"name_locked"` // Admin locked the display name
+}
+
+// PublicSession is the broadcast-safe projection of a Session: everything
+// other clients need to render a singer, and nothing that could be used to
+// impersonate them.
+type PublicSession struct {
+	PublicID     string        `json:"public_id"`
+	DisplayName  string        `json:"display_name"`
+	AvatarID     string        `json:"avatar_id,omitempty"`
+	AvatarConfig *AvatarConfig `json:"avatar_config,omitempty"`
+	Favorites    []string      `json:"favorites"`
+	IsAdmin      bool          `json:"is_admin"`
+	IsOnline     bool          `json:"is_online"`
+	IsAFK        bool          `json:"is_afk"`
+	NameLocked   bool          `json:"name_locked"`
+}
+
+// Public returns the broadcast-safe projection of the session.
+func (s Session) Public() PublicSession {
+	id := s.PublicID
+	if id == "" {
+		id = PublicIDFor(s.MartynKey)
+	}
+	return PublicSession{
+		PublicID:     id,
+		DisplayName:  s.DisplayName,
+		AvatarID:     s.AvatarID,
+		AvatarConfig: s.AvatarConfig,
+		Favorites:    s.Favorites,
+		IsAdmin:      s.IsAdmin,
+		IsOnline:     s.IsOnline,
+		IsAFK:        s.IsAFK,
+		NameLocked:   s.NameLocked,
+	}
 }
 
 // PlayerState represents the current playback state
@@ -150,16 +215,16 @@ type CountdownState struct {
 	Active           bool   `json:"active"`            // Countdown is running
 	SecondsRemaining int    `json:"seconds_remaining"` // Seconds until auto-play
 	NextSongID       string `json:"next_song_id"`      // ID of next song
-	NextSingerKey    string `json:"next_singer_key"`   // MartynKey of next singer
+	NextSingerKey    string `json:"next_singer_key"`   // Internally the MartynKey of next singer; projected to a PublicID before broadcast
 }
 
 // RoomState represents the entire room state
 type RoomState struct {
-	Player    PlayerState    `json:"player"`
-	Queue     QueueState     `json:"queue"`
-	Sessions  []Session      `json:"sessions"`  // Connected clients
-	Countdown CountdownState `json:"countdown"` // Inter-song countdown
-	Playback  PlaybackConfig `json:"playback"`  // Playback mode and timing
+	Player    PlayerState     `json:"player"`
+	Queue     QueueState      `json:"queue"`
+	Sessions  []PublicSession `json:"sessions"`  // Connected clients (projected; no martyn keys)
+	Countdown CountdownState  `json:"countdown"` // Inter-song countdown
+	Playback  PlaybackConfig  `json:"playback"`  // Playback mode and timing
 }
 
 // LibraryLocation represents a folder containing media files

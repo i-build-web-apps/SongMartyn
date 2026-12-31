@@ -1535,6 +1535,11 @@ func (app *App) setupHandlers() {
 		},
 
 		OnQueueRequeue: func(client *websocket.Client, songID string, martynKey string) {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				app.hub.SendTo(client, websocket.MsgError, map[string]string{"message": "Unknown singer"})
+				return
+			}
 			if err := app.queue.Requeue(songID, martynKey); err != nil {
 				log.Printf("Failed to requeue song %s: %v", songID, err)
 				return
@@ -1603,6 +1608,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminSetAdmin: func(client *websocket.Client, martynKey string, isAdmin bool) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			if err := app.sessions.SetAdmin(martynKey, isAdmin); err != nil {
 				return err
 			}
@@ -1618,6 +1627,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminKick: func(client *websocket.Client, martynKey string, reason string) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			targetClient := app.hub.FindClientByMartynKey(martynKey)
 			if targetClient == nil {
 				return fmt.Errorf("client not found")
@@ -1644,6 +1657,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminBlock: func(client *websocket.Client, martynKey string, durationMinutes int, reason string) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			// Block the user
 			duration := time.Duration(durationMinutes) * time.Minute
 			if err := app.sessions.BlockUser(martynKey, duration, reason); err != nil {
@@ -1681,6 +1698,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminUnblock: func(client *websocket.Client, martynKey string) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			if err := app.sessions.UnblockUser(martynKey); err != nil {
 				return err
 			}
@@ -1690,6 +1711,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminSetAFK: func(client *websocket.Client, martynKey string, isAFK bool) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			// Update session AFK status
 			if err := app.sessions.SetAFK(martynKey, isAFK); err != nil {
 				return err
@@ -1765,6 +1790,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminSetName: func(client *websocket.Client, martynKey string, displayName string) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			log.Printf("Admin %s changed name for %s to '%s'",
 				client.GetSession().MartynKey[:8], martynKey[:8], displayName)
 			if err := app.sessions.AdminSetDisplayName(martynKey, displayName); err != nil {
@@ -1782,6 +1811,10 @@ func (app *App) setupHandlers() {
 		},
 
 		OnAdminSetNameLock: func(client *websocket.Client, martynKey string, locked bool) error {
+			martynKey, err := app.resolveTargetKey(martynKey)
+			if err != nil {
+				return err
+			}
 			log.Printf("Admin %s set name lock for %s to %v",
 				client.GetSession().MartynKey[:8], martynKey[:8], locked)
 			if err := app.sessions.SetNameLocked(martynKey, locked); err != nil {
@@ -1950,13 +1983,70 @@ func (app *App) getRoomState() models.RoomState {
 		}
 	}
 
-	return models.RoomState{
-		Player:    playerState,
-		Queue:     queueState,
-		Sessions:  app.sessions.GetActiveSessions(),
-		Countdown: countdownState,
-		Playback:  app.getPlaybackConfig(),
+	return publicRoomState(playerState, queueState, app.sessions.GetActiveSessions(), countdownState, app.getPlaybackConfig())
+}
+
+// publicKeyRef maps an internal MartynKey reference (e.g. Song.AddedBy) to its
+// PublicID for broadcast. Values that are already PublicIDs pass through.
+func publicKeyRef(key string) string {
+	if key == "" || models.IsPublicID(key) {
+		return key
 	}
+	return models.PublicIDFor(key)
+}
+
+// publicRoomState builds the broadcast-safe RoomState. Internally songs and
+// the countdown reference singers by their secret MartynKey; here every such
+// reference is replaced with the PublicID and sessions are projected to
+// PublicSession, so no client ever receives another client's credential.
+// Inputs are copied, never mutated (queue songs are owned by the queue manager).
+func publicRoomState(player models.PlayerState, queue models.QueueState, sessions []models.Session, countdown models.CountdownState, playback models.PlaybackConfig) models.RoomState {
+	if player.CurrentSong != nil {
+		cs := *player.CurrentSong
+		cs.AddedBy = publicKeyRef(cs.AddedBy)
+		player.CurrentSong = &cs
+	}
+
+	songs := make([]models.Song, len(queue.Songs))
+	for i, song := range queue.Songs {
+		song.AddedBy = publicKeyRef(song.AddedBy)
+		songs[i] = song
+	}
+	queue.Songs = songs
+
+	pub := make([]models.PublicSession, 0, len(sessions))
+	for _, sess := range sessions {
+		pub = append(pub, sess.Public())
+	}
+
+	countdown.NextSingerKey = publicKeyRef(countdown.NextSingerKey)
+
+	return models.RoomState{
+		Player:    player,
+		Queue:     queue,
+		Sessions:  pub,
+		Countdown: countdown,
+		Playback:  playback,
+	}
+}
+
+// publicLibrarySongs replaces LastSungBy MartynKeys with PublicIDs before a
+// library result set is returned from a public endpoint.
+func publicLibrarySongs(songs []models.LibrarySong) []models.LibrarySong {
+	for i := range songs {
+		songs[i].LastSungBy = publicKeyRef(songs[i].LastSungBy)
+	}
+	return songs
+}
+
+// resolveTargetKey maps a client-supplied user identifier (PublicID or raw
+// key) to the raw MartynKey, returning an error if unknown.
+func (app *App) resolveTargetKey(idOrKey string) (string, error) {
+	key := app.sessions.ResolveKey(idOrKey)
+	if key == "" {
+		return "", fmt.Errorf("unknown user")
+	}
+	return key, nil
 }
 
 // broadcastState sends the current state to all connected clients
@@ -2006,13 +2096,13 @@ func (app *App) broadcastClientList() {
 	// Create a map of existing clients for quick lookup
 	clientMap := make(map[string]*websocket.ClientInfo)
 	for i := range clients {
-		clientMap[clients[i].MartynKey] = &clients[i]
+		clientMap[clients[i].PublicID] = &clients[i]
 	}
 
 	// Add blocked users to the list
 	blockedUsers := app.sessions.GetBlockedUsers()
 	for _, bu := range blockedUsers {
-		if existing, ok := clientMap[bu.MartynKey]; ok {
+		if existing, ok := clientMap[session.PublicIDFor(bu.MartynKey)]; ok {
 			// Update existing client with block info
 			existing.IsBlocked = true
 			existing.BlockReason = bu.Reason
@@ -2040,7 +2130,7 @@ func (app *App) broadcastClientList() {
 				}
 			}
 			clients = append(clients, websocket.ClientInfo{
-				MartynKey:     bu.MartynKey,
+				PublicID:      session.PublicIDFor(bu.MartynKey),
 				DisplayName:   bu.DisplayName,
 				DeviceName:    deviceName,
 				DeviceType:    deviceType,
@@ -3545,7 +3635,13 @@ func (app *App) handleAdminClientAction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	martynKey := parts[0]
+	// Path carries the target's PublicID (or legacy raw key); resolve to the key.
+	martynKey, err := app.resolveTargetKey(parts[0])
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"message": "Client not found"})
+		return
+	}
 	action := ""
 	if len(parts) > 1 {
 		action = parts[1]
@@ -3746,6 +3842,7 @@ func (app *App) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	ipAddress := getClientIP(r)
 	martynKey := r.URL.Query().Get("key") // Optional martyn key from client
 	app.library.LogSearch(query, "library", len(songs), martynKey, ipAddress)
+	songs = publicLibrarySongs(songs)
 
 	json.NewEncoder(w).Encode(songs)
 }
@@ -3791,7 +3888,7 @@ func (app *App) handleLibraryPopular(w http.ResponseWriter, r *http.Request) {
 	if songs == nil {
 		songs = []models.LibrarySong{}
 	}
-	json.NewEncoder(w).Encode(songs)
+	json.NewEncoder(w).Encode(publicLibrarySongs(songs))
 }
 
 // handleLibrarySongsByIDs handles GET /api/library/songs?ids=comma,separated,ids
@@ -3820,7 +3917,7 @@ func (app *App) handleLibrarySongsByIDs(w http.ResponseWriter, r *http.Request) 
 	if songs == nil {
 		songs = []models.LibrarySong{}
 	}
-	json.NewEncoder(w).Encode(songs)
+	json.NewEncoder(w).Encode(publicLibrarySongs(songs))
 }
 
 // handleSongSelection handles POST /api/library/select - logs when a user selects a song

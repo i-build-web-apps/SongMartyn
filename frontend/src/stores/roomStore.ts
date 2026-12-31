@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   Session,
+  PublicSession,
   RoomState,
   PlayerState,
   QueueState,
@@ -44,7 +45,7 @@ interface RoomStore {
   playback: PlaybackConfig;
 
   // Other connected sessions
-  sessions: Session[];
+  sessions: PublicSession[];
 
   // Notifications
   notifications: Notification[];
@@ -134,7 +135,7 @@ export const useRoomStore = create<RoomStore>((set) => ({
       let updatedSession = currentState.session;
       if (currentState.session) {
         const serverSession = sessions.find(
-          (s) => s.martyn_key === currentState.session?.martyn_key
+          (s) => s.public_id === currentState.session?.public_id
         );
         if (serverSession) {
           updatedSession = {
@@ -228,7 +229,7 @@ export const selectCountdown = (state: RoomStore): CountdownState =>
 export const selectSession = (state: RoomStore): Session | null =>
   state.session;
 
-export const selectActiveSessions = (state: RoomStore): Session[] =>
+export const selectActiveSessions = (state: RoomStore): PublicSession[] =>
   state.sessions;
 
 export const selectNotifications = (state: RoomStore): Notification[] =>

@@ -15,9 +15,26 @@ import (
 
 // Manager handles session persistence (The Martyn Handshake)
 type Manager struct {
-	db       *sql.DB
-	sessions map[string]*models.Session // In-memory cache
-	mu       sync.RWMutex
+	db         *sql.DB
+	sessions   map[string]*models.Session // In-memory cache, keyed by MartynKey
+	byPublicID map[string]*models.Session // Same sessions, keyed by PublicID
+	mu         sync.RWMutex
+}
+
+// PublicIDFor derives the broadcast-safe identifier for a MartynKey.
+// See models.PublicIDFor.
+func PublicIDFor(martynKey string) string {
+	return models.PublicIDFor(martynKey)
+}
+
+// index registers a session under both its MartynKey and PublicID.
+// Caller must hold m.mu.
+func (m *Manager) index(session *models.Session) {
+	if session.PublicID == "" {
+		session.PublicID = PublicIDFor(session.MartynKey)
+	}
+	m.sessions[session.MartynKey] = session
+	m.byPublicID[session.PublicID] = session
 }
 
 // NewManager creates a new session manager with SQLite persistence
@@ -70,8 +87,9 @@ func NewManager(dbPath string) (*Manager, error) {
 	}
 
 	m := &Manager{
-		db:       db,
-		sessions: make(map[string]*models.Session),
+		db:         db,
+		sessions:   make(map[string]*models.Session),
+		byPublicID: make(map[string]*models.Session),
 	}
 
 	// Load existing sessions into memory
@@ -145,7 +163,7 @@ func (m *Manager) loadSessions() error {
 			}
 		}
 
-		m.sessions[session.MartynKey] = &session
+		m.index(&session)
 	}
 
 	return nil
@@ -221,6 +239,7 @@ func (m *Manager) GetOrCreate(martynKey, displayName string) *models.Session {
 
 	session := &models.Session{
 		MartynKey:     newKey,
+		PublicID:      PublicIDFor(newKey),
 		DisplayName:   displayName,
 		AvatarConfig:  avatarConfig,
 		VocalAssist:   models.VocalOff,
@@ -229,7 +248,7 @@ func (m *Manager) GetOrCreate(martynKey, displayName string) *models.Session {
 		LastSeenAt:    time.Now(),
 	}
 
-	m.sessions[newKey] = session
+	m.index(session)
 	m.saveSession(session)
 
 	return session
@@ -242,13 +261,58 @@ func (m *Manager) Get(martynKey string) *models.Session {
 	return m.sessions[martynKey]
 }
 
+// GetByPublicID retrieves a session by its broadcast-safe PublicID.
+func (m *Manager) GetByPublicID(publicID string) *models.Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.byPublicID[publicID]
+}
+
+// ResolveKey maps a client-supplied identifier (either a raw MartynKey or a
+// PublicID) to the raw MartynKey. Clients only ever learn other users'
+// PublicIDs, so every inbound "target user" field must pass through here
+// before being used internally. Returns "" if the identifier is unknown.
+func (m *Manager) ResolveKey(idOrKey string) string {
+	if idOrKey == "" {
+		return ""
+	}
+	m.mu.RLock()
+	if _, ok := m.sessions[idOrKey]; ok {
+		m.mu.RUnlock()
+		return idOrKey
+	}
+	if sess, ok := m.byPublicID[idOrKey]; ok {
+		m.mu.RUnlock()
+		return sess.MartynKey
+	}
+	m.mu.RUnlock()
+
+	// Blocked users may have no session row (or it may have been flushed);
+	// fall back to scanning the block list so admins can still unblock them.
+	rows, err := m.db.Query(`SELECT martyn_key FROM blocked_users`)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if rows.Scan(&key) != nil {
+			continue
+		}
+		if key == idOrKey || PublicIDFor(key) == idOrKey {
+			return key
+		}
+	}
+	return ""
+}
+
 // Update updates a session's properties
 func (m *Manager) Update(session *models.Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	session.LastSeenAt = time.Now()
-	m.sessions[session.MartynKey] = session
+	m.index(session)
 	return m.saveSession(session)
 }
 
@@ -629,6 +693,7 @@ func (m *Manager) FlushSessions() error {
 
 	// Clear memory
 	m.sessions = make(map[string]*models.Session)
+	m.byPublicID = make(map[string]*models.Session)
 
 	// Clear database
 	_, err := m.db.Exec(`DELETE FROM sessions`)
