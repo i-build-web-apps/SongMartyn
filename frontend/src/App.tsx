@@ -54,7 +54,7 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/status" element={<Status />} />
-          <Route path="/avatar-debug" element={<AvatarDebug />} />
+          {import.meta.env.DEV && <Route path="/avatar-debug" element={<AvatarDebug />} />}
         </Routes>
       </BrowserRouter>
     </ErrorBoundary>

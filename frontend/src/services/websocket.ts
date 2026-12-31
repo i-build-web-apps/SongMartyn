@@ -9,10 +9,20 @@ import type {
   AvatarConfig,
   PlaybackConfig,
 } from '../types';
+import { useRoomStore } from '../stores/roomStore';
 
 const MARTYN_KEY_STORAGE = 'songmartyn_key';
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 30000;
+
+// Server close codes that mean "do not reconnect"
+const CLOSE_CODE_KICKED = 4001;
+const CLOSE_CODE_BLOCKED = 4003;
+
+// Debug logging only in dev builds — keeps guest consoles quiet in production
+const debug = (...args: unknown[]): void => {
+  if (import.meta.env.DEV) console.log(...args);
+};
 
 type MessageHandler = {
   welcome: (payload: WelcomePayload) => void;
@@ -53,26 +63,26 @@ class WebSocketService {
   // Connect to WebSocket server
   connect(displayName?: string): void {
     if (this.isConnecting || this.ws?.readyState === WebSocket.OPEN) {
-      console.log('[WS DEBUG] Connect skipped - already connecting or connected');
+      debug('[WS DEBUG] Connect skipped - already connecting or connected');
       return;
     }
 
     this.isConnecting = true;
     this.displayName = displayName || '';
 
-    console.log(`[WS DEBUG] Connecting to ${this.url}...`);
+    debug(`[WS DEBUG] Connecting to ${this.url}...`);
 
     try {
       this.ws = new WebSocket(this.url);
 
       this.ws.onopen = () => {
-        console.log('[WS DEBUG] WebSocket connected successfully');
+        debug('[WS DEBUG] WebSocket connected successfully');
         this.isConnecting = false;
         this.reconnectDelay = RECONNECT_DELAY;
 
         // The Martyn Handshake - send stored key for session resumption
         const martynKey = this.getMartynKey() || '';
-        console.log(`[WS DEBUG] Sending handshake (key: ${martynKey ? 'exists' : 'new'})`);
+        debug(`[WS DEBUG] Sending handshake (key: ${martynKey ? 'exists' : 'new'})`);
         this.send('handshake', {
           martyn_key: martynKey,
           display_name: this.displayName,
@@ -82,7 +92,7 @@ class WebSocketService {
       this.ws.onmessage = (event) => {
         try {
           const message: WebSocketMessage = JSON.parse(event.data);
-          console.log(`[WS DEBUG] Received message: ${message.type}`);
+          debug(`[WS DEBUG] Received message: ${message.type}`);
           this.handleMessage(message);
         } catch (err) {
           console.error('[WS ERROR] Failed to parse message:', err, event.data);
@@ -90,8 +100,27 @@ class WebSocketService {
       };
 
       this.ws.onclose = (event) => {
-        console.log(`[WS DEBUG] WebSocket closed - code: ${event.code}, reason: "${event.reason}", wasClean: ${event.wasClean}`);
+        debug(`[WS DEBUG] WebSocket closed - code: ${event.code}, reason: "${event.reason}", wasClean: ${event.wasClean}`);
         this.isConnecting = false;
+        const store = useRoomStore.getState();
+        store.setConnected(false);
+
+        // Server told us to go away via close frame — don't reconnect
+        if (event.code === CLOSE_CODE_KICKED || event.code === CLOSE_CODE_BLOCKED) {
+          this.wasKicked = true;
+          store.setConnecting(false);
+          if (event.code === CLOSE_CODE_BLOCKED) {
+            store.setBlocked(true, event.reason || 'You have been blocked from this karaoke session.');
+          } else {
+            store.setKicked(true, event.reason || null);
+          }
+          return;
+        }
+
+        // Normal drop — show "Connecting..." while we retry
+        if (!this.wasKicked) {
+          store.setConnecting(true);
+        }
         this.scheduleReconnect();
       };
 
@@ -110,17 +139,20 @@ class WebSocketService {
   private scheduleReconnect(): void {
     // Don't reconnect if user was kicked/blocked
     if (this.wasKicked) {
-      console.log('[WS DEBUG] Not reconnecting - user was kicked/blocked');
+      debug('[WS DEBUG] Not reconnecting - user was kicked/blocked');
       return;
     }
+    // ±25% jitter so a room full of phones doesn't reconnect in lockstep
+    const jitter = 0.75 + Math.random() * 0.5;
+    const delay = Math.round(this.reconnectDelay * jitter);
+    debug(`[WS DEBUG] Reconnecting in ${delay}ms...`);
     setTimeout(() => {
-      console.log(`Reconnecting in ${this.reconnectDelay}ms...`);
       this.connect(this.displayName);
       this.reconnectDelay = Math.min(
         this.reconnectDelay * 2,
         MAX_RECONNECT_DELAY
       );
-    }, this.reconnectDelay);
+    }, delay);
   }
 
   // Handle incoming messages
@@ -155,10 +187,10 @@ class WebSocketService {
 
   // Send a message to the server
   private send<T>(type: MessageType, payload: T): void {
-    console.log(`[WS SEND] type=${type}, readyState=${this.ws?.readyState}, payload=`, payload);
+    debug(`[WS SEND] type=${type}, readyState=${this.ws?.readyState}, payload=`, payload);
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type, payload }));
-      console.log(`[WS SEND] Message sent successfully: ${type}`);
+      debug(`[WS SEND] Message sent successfully: ${type}`);
     } else {
       console.error(`[WS SEND] FAILED - WebSocket not open! readyState=${this.ws?.readyState}`);
     }
@@ -328,6 +360,19 @@ class WebSocketService {
       this.ws.close();
       this.ws = null;
     }
+  }
+
+  // Rejoin after a plain kick (not a block) — clears the no-reconnect latch
+  reconnectAfterKick(): void {
+    this.wasKicked = false;
+    this.reconnectDelay = RECONNECT_DELAY;
+    if (this.ws && this.ws.readyState !== WebSocket.CLOSED) {
+      this.ws.close();
+    }
+    this.ws = null;
+    this.isConnecting = false;
+    useRoomStore.getState().setConnecting(true);
+    this.connect(this.displayName);
   }
 
   // Check connection status

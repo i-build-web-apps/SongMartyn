@@ -4,6 +4,7 @@ import { useRoomStore } from '../stores/roomStore';
 import { wsService } from '../services/websocket';
 import { Header } from '../components/Header';
 import { NowPlaying } from '../components/NowPlaying';
+import { Queue } from '../components/Queue';
 import { Search } from '../components/Search';
 import { UserSettings } from '../components/UserSettings';
 import { StatusBar } from '../components/StatusBar';
@@ -35,6 +36,32 @@ function BlockedPage({ reason }: { reason: string }) {
           className="w-full py-3 bg-matte-black text-white font-semibold rounded-xl hover:bg-opacity-80 transition-colors"
         >
           Try Again
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function KickedPage({ reason, onRejoin }: { reason: string | null; onRejoin: () => void }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="bg-matte-gray rounded-2xl p-8 max-w-md w-full text-center">
+        <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-orange-500/20 flex items-center justify-center">
+          <svg className="w-10 h-10 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+          </svg>
+        </div>
+
+        <h1 className="text-2xl font-bold text-white mb-2">You were removed by the host</h1>
+        <p className="text-gray-400 mb-6">
+          {reason || 'The host removed you from this karaoke session.'}
+        </p>
+
+        <button
+          onClick={onRejoin}
+          className="w-full py-4 bg-yellow-neon text-matte-black font-bold text-lg rounded-xl hover:bg-yellow-400 transition-colors active:scale-95"
+        >
+          Rejoin
         </button>
       </div>
     </div>
@@ -82,6 +109,9 @@ export function Home() {
 
   const isBlocked = useRoomStore((state) => state.isBlocked);
   const blockReason = useRoomStore((state) => state.blockReason);
+  const isKicked = useRoomStore((state) => state.isKicked);
+  const kickedReason = useRoomStore((state) => state.kickedReason);
+  const setKicked = useRoomStore((state) => state.setKicked);
   const session = useRoomStore((state) => state.session);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -89,9 +119,19 @@ export function Home() {
     wsService.setAFK(false);
   };
 
+  const handleRejoin = () => {
+    setKicked(false);
+    wsService.reconnectAfterKick();
+  };
+
   // Show blocked page if user is blocked
   if (isBlocked) {
     return <BlockedPage reason={blockReason} />;
+  }
+
+  // Plain kick (not a block) — offer a way back in
+  if (isKicked) {
+    return <KickedPage reason={kickedReason} onRejoin={handleRejoin} />;
   }
 
   return (
@@ -103,6 +143,11 @@ export function Home() {
         {/* Now Playing */}
         <section className="aerial-enter">
           <NowPlaying />
+        </section>
+
+        {/* Queue - up next, Singer-mode start button, own-song remove */}
+        <section className="aerial-enter">
+          <Queue />
         </section>
       </main>
 

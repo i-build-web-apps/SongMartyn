@@ -2,8 +2,14 @@ import { useEffect } from 'react';
 import { wsService } from '../services/websocket';
 import { useRoomStore } from '../stores/roomStore';
 
-// Module-level flag — survives React StrictMode cleanup/remount cycles
-let wsInitialized = false;
+// Module-level state — survives React StrictMode cleanup/remount cycles and
+// client-side navigation between pages that both call useWebSocket().
+// Only the initial connect() is one-shot; handlers are (re)registered on
+// every mount so the singleton socket always has a live listener.
+let wsConnectStarted = false;
+
+// Dedupe the welcome toast: the server sends `welcome` on every (re)connect
+let lastWelcomedKey: string | null = null;
 
 // Track the last song ID we notified about to avoid repeats
 let lastNotifiedNextUpId: string | null = null;
@@ -57,21 +63,21 @@ function checkNextUpNotification(store: ReturnType<typeof useRoomStore.getState>
 
 export function useWebSocket() {
   useEffect(() => {
-    if (wsInitialized) return;
-    wsInitialized = true;
-
     const store = useRoomStore.getState();
-    store.setConnecting(true);
 
-    // Setup message handlers
+    // Setup message handlers (every mount — wsService.on() is single-slot per type)
     const unsubWelcome = wsService.on('welcome', (payload) => {
       store.setConnected(true);
       store.setConnecting(false);
       store.setBlocked(false);
+      store.setKicked(false);
       store.setSession(payload.session);
       store.updateState(payload.room_state);
-      store.addNotification('success', `Welcome, ${payload.session.display_name}!`);
-      console.log('Session restored:', payload.session.display_name);
+      if (lastWelcomedKey !== payload.session.martyn_key) {
+        lastWelcomedKey = payload.session.martyn_key;
+        store.addNotification('success', `Welcome, ${payload.session.display_name}!`);
+      }
+      if (import.meta.env.DEV) console.log('Session restored:', payload.session.display_name);
     });
 
     const unsubState = wsService.on('state_update', (state) => {
@@ -87,24 +93,33 @@ export function useWebSocket() {
     });
 
     const unsubKicked = wsService.on('kicked', (payload) => {
-      console.log('You have been kicked/blocked:', payload.reason);
+      if (import.meta.env.DEV) console.log('You have been kicked/blocked:', payload.reason);
       store.setConnected(false);
-      // Check if this is a block message
-      if (payload.reason.includes('blocked')) {
-        store.setBlocked(true, payload.reason);
+      store.setConnecting(false);
+      const reason = payload.reason || '';
+      if (reason.toLowerCase().includes('block')) {
+        store.setBlocked(true, reason);
+      } else {
+        store.setKicked(true, reason || null);
       }
     });
 
-    // Connect
-    wsService.connect();
+    // Connect once for the lifetime of the page — the socket singleton
+    // outlives any individual component mount.
+    if (!wsConnectStarted) {
+      wsConnectStarted = true;
+      store.setConnecting(true);
+      wsService.connect();
+    }
 
-    // Cleanup
+    // Cleanup: drop this mount's handlers, but keep the socket alive.
+    // Another mount (StrictMode remount, Admin <-> Home navigation) will
+    // re-register handlers immediately; disconnecting here would orphan it.
     return () => {
       unsubWelcome();
       unsubState();
       unsubError();
       unsubKicked();
-      wsService.disconnect();
     };
   }, []);
 }

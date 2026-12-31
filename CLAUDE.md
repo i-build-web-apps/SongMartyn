@@ -79,6 +79,10 @@ function MyComponent() {
 | `videoPlayer` | mpv player setup | Settings > Video Player Path |
 | `library` | Song library management | Library tab |
 | `ytdlp` | YouTube downloads (yt-dlp) setup | Settings > YouTube API Key |
+| `playbackMode` | Singer / Admin / Autoplay modes, countdown, autoplay delay | Preset bar > Options > Playback mode |
+| `playbackPresets` | Party / KJ / Custom preset bar, BGM volume, singer overlay, fair rotation | Preset bar (below player controls) |
+| `playbackHealth` | Playback watchdog invariants and manual recovery | Diagnostics > Playback Health |
+| `backgroundMusic` | Icecast stream URL, Find Streams, volume | Settings > Background Music |
 
 ### Future Features Requiring Help Modals
 

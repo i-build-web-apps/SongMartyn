@@ -7,8 +7,8 @@ type PlaybackMode string
 
 const (
 	PlaybackModeSinger   PlaybackMode = "singer"   // Singer starts via phone button, auto-plays on timeout
-	PlaybackModeAdmin    PlaybackMode = "admin"     // Admin must start each song
-	PlaybackModeAutoplay PlaybackMode = "autoplay"  // Auto-advance between songs with optional delay
+	PlaybackModeAdmin    PlaybackMode = "admin"    // Admin must start each song
+	PlaybackModeAutoplay PlaybackMode = "autoplay" // Auto-advance between songs with optional delay
 )
 
 // PlaybackConfig holds playback mode and timing settings
@@ -85,15 +85,15 @@ type Session struct {
 	AvatarID      string           `json:"avatar_id,omitempty"`     // Legacy pixel avatar identifier
 	AvatarConfig  *AvatarConfig    `json:"avatar_config,omitempty"` // Multiavatar configuration
 	VocalAssist   VocalAssistLevel `json:"vocal_assist"`
-	SearchHistory []string         `json:"search_history"`
+	SearchHistory []string         `json:"-"`         // private; never broadcast in RoomState.Sessions
 	Favorites     []string         `json:"favorites"` // Favorite song IDs
 	CurrentSongID string           `json:"current_song_id,omitempty"`
 	ConnectedAt   time.Time        `json:"connected_at"`
 	LastSeenAt    time.Time        `json:"last_seen_at"`
 	// Admin panel fields
-	IPAddress  string `json:"ip_address"`
+	IPAddress  string `json:"-"`           // private; admin UI uses websocket.ClientInfo instead
 	DeviceName string `json:"device_name"` // Auto-detected or custom
-	UserAgent  string `json:"user_agent"`
+	UserAgent  string `json:"-"`           // private; admin UI uses websocket.ClientInfo instead
 	IsAdmin    bool   `json:"is_admin"`
 	IsOnline   bool   `json:"is_online"`   // Currently connected
 	IsAFK      bool   `json:"is_afk"`      // Away from keyboard

@@ -394,7 +394,7 @@ func normalizePathCommands(svg string) string {
 		if len(parts) < 4 {
 			return match
 		}
-		prefix := parts[1]  // <path ... d="
+		prefix := parts[1]   // <path ... d="
 		pathData := parts[2] // the path data
 		suffix := parts[3]   // " ...>
 

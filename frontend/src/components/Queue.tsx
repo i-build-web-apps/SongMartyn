@@ -306,7 +306,7 @@ export function Queue() {
             <p className="text-gray-600 text-sm">No more songs queued</p>
           </div>
         ) : (
-          <div className="space-y-2 max-h-80 overflow-y-auto">
+          <div className="space-y-2">
             {upcomingSongs.map((song, displayIndex) => {
               const singerInfo = getSingerInfo(song.added_by, sessions);
               const isOwnSong = session?.martyn_key === song.added_by;

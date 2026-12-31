@@ -287,7 +287,9 @@ func (m *Manager) AddSearchHistory(martynKey, query string) error {
 	return m.saveSession(session)
 }
 
-// GetActiveSessions returns all sessions seen in the last hour
+// GetActiveSessions returns all currently-online sessions plus offline ones
+// seen in the last hour. Online sessions are always included so a guest who
+// queued a song long ago doesn't become "Unknown Singer".
 func (m *Manager) GetActiveSessions() []models.Session {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -296,12 +298,23 @@ func (m *Manager) GetActiveSessions() []models.Session {
 	active := make([]models.Session, 0)
 
 	for _, session := range m.sessions {
-		if session.LastSeenAt.After(cutoff) {
+		if session.IsOnline || session.LastSeenAt.After(cutoff) {
 			active = append(active, *session)
 		}
 	}
 
 	return active
+}
+
+// Touch updates a session's LastSeenAt in memory (no DB write). Cheap enough
+// to call on every inbound WebSocket message.
+func (m *Manager) Touch(martynKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if session, ok := m.sessions[martynKey]; ok {
+		session.LastSeenAt = time.Now()
+	}
 }
 
 // saveSession persists a session to SQLite

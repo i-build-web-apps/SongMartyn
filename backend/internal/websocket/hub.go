@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,22 @@ import (
 	"github.com/gorilla/websocket"
 	"songmartyn/internal/device"
 	"songmartyn/pkg/models"
+)
+
+// Keepalive / connection limits (standard gorilla chat-example pattern)
+const (
+	writeWait      = 10 * time.Second // max time to write a frame
+	pongWait       = 60 * time.Second // read deadline; extended on each pong/message
+	pingPeriod     = 30 * time.Second // must be < pongWait
+	maxMessageSize = 64 << 10         // 64 KiB inbound frame limit
+)
+
+// Application close codes delivered via a close control frame so the client
+// can tell *why* it was disconnected (an async "kicked" message is usually
+// lost when the socket is closed right after it is queued).
+const (
+	CloseCodeKicked  = 4001
+	CloseCodeBlocked = 4003
 )
 
 var upgrader = websocket.Upgrader{
@@ -27,28 +44,28 @@ type MessageType string
 
 const (
 	// Client -> Server
-	MsgHandshake      MessageType = "handshake"        // Initial connection with MartynKey
-	MsgSearch         MessageType = "search"           // Search for songs
-	MsgQueueAdd       MessageType = "queue_add"        // Add song to queue
-	MsgQueueRemove    MessageType = "queue_remove"     // Remove song from queue
-	MsgQueueMove      MessageType = "queue_move"       // Move song in queue
-	MsgQueueClear     MessageType = "queue_clear"      // Clear entire queue
-	MsgPlay           MessageType = "play"             // Play/resume
-	MsgPause          MessageType = "pause"            // Pause
-	MsgSkip           MessageType = "skip"             // Skip current song
-	MsgSeek           MessageType = "seek"             // Seek to position
-	MsgVocalAssist    MessageType = "vocal_assist"     // Set vocal assist level
-	MsgVolume         MessageType = "volume"           // Set volume
-	MsgKeyChange      MessageType = "key_change"       // Set pitch shift in semitones
-	MsgTempoChange    MessageType = "tempo_change"     // Set tempo/speed multiplier
-	MsgSetDisplayName MessageType = "set_display_name" // Set custom display name
+	MsgHandshake         MessageType = "handshake"           // Initial connection with MartynKey
+	MsgSearch            MessageType = "search"              // Search for songs
+	MsgQueueAdd          MessageType = "queue_add"           // Add song to queue
+	MsgQueueRemove       MessageType = "queue_remove"        // Remove song from queue
+	MsgQueueMove         MessageType = "queue_move"          // Move song in queue
+	MsgQueueClear        MessageType = "queue_clear"         // Clear entire queue
+	MsgPlay              MessageType = "play"                // Play/resume
+	MsgPause             MessageType = "pause"               // Pause
+	MsgSkip              MessageType = "skip"                // Skip current song
+	MsgSeek              MessageType = "seek"                // Seek to position
+	MsgVocalAssist       MessageType = "vocal_assist"        // Set vocal assist level
+	MsgVolume            MessageType = "volume"              // Set volume
+	MsgKeyChange         MessageType = "key_change"          // Set pitch shift in semitones
+	MsgTempoChange       MessageType = "tempo_change"        // Set tempo/speed multiplier
+	MsgSetDisplayName    MessageType = "set_display_name"    // Set custom display name
 	MsgSetPlaybackConfig MessageType = "set_playback_config" // Set playback mode/timer/delay
 	MsgSingerStart       MessageType = "singer_start"        // Singer starts their song
-	MsgQueueShuffle   MessageType = "queue_shuffle"    // Shuffle queue
-	MsgQueueRequeue   MessageType = "queue_requeue"    // Re-add song from history
-	MsgSetAFK         MessageType = "set_afk"          // Set AFK status
-	MsgAddFavorite    MessageType = "add_favorite"     // Add song to favorites
-	MsgRemoveFavorite MessageType = "remove_favorite"  // Remove song from favorites
+	MsgQueueShuffle      MessageType = "queue_shuffle"       // Shuffle queue
+	MsgQueueRequeue      MessageType = "queue_requeue"       // Re-add song from history
+	MsgSetAFK            MessageType = "set_afk"             // Set AFK status
+	MsgAddFavorite       MessageType = "add_favorite"        // Add song to favorites
+	MsgRemoveFavorite    MessageType = "remove_favorite"     // Remove song from favorites
 
 	// Admin messages (Client -> Server)
 	MsgAdminSetAdmin    MessageType = "admin_set_admin"     // Promote/demote user to admin
@@ -209,41 +226,42 @@ type Hub struct {
 	mu         sync.RWMutex
 
 	// Callbacks for handling messages
-	onHandshake        func(client *Client, payload HandshakePayload) (*models.Session, *models.RoomState)
-	onSearch           func(client *Client, query string)
-	onQueueAdd         func(client *Client, payload QueueAddPayload)
-	onQueueRemove      func(client *Client, songID string)
-	onQueueMove        func(client *Client, from int, to int)
-	onQueueClear       func(client *Client)
-	onPlay             func(client *Client)
-	onPause            func(client *Client)
-	onSkip             func(client *Client)
-	onSeek             func(client *Client, position float64)
-	onVocalAssist      func(client *Client, level models.VocalAssistLevel)
-	onVolume           func(client *Client, volume float64)
-	onKeyChange        func(client *Client, semitones int)
-	onTempoChange      func(client *Client, speed float64)
-	onSetDisplayName   func(client *Client, name string, avatarID string, avatarConfig *models.AvatarConfig)
+	onHandshake         func(client *Client, payload HandshakePayload) (*models.Session, *models.RoomState)
+	onSearch            func(client *Client, query string)
+	onQueueAdd          func(client *Client, payload QueueAddPayload)
+	onQueueRemove       func(client *Client, songID string)
+	onQueueMove         func(client *Client, from int, to int)
+	onQueueClear        func(client *Client)
+	onPlay              func(client *Client)
+	onPause             func(client *Client)
+	onSkip              func(client *Client)
+	onSeek              func(client *Client, position float64)
+	onVocalAssist       func(client *Client, level models.VocalAssistLevel)
+	onVolume            func(client *Client, volume float64)
+	onKeyChange         func(client *Client, semitones int)
+	onTempoChange       func(client *Client, speed float64)
+	onSetDisplayName    func(client *Client, name string, avatarID string, avatarConfig *models.AvatarConfig)
 	onSetPlaybackConfig func(client *Client, config models.PlaybackConfig)
 	onSingerStart       func(client *Client)
-	onQueueShuffle     func(client *Client)
-	onQueueRequeue     func(client *Client, songID string, martynKey string)
-	onSetAFK           func(client *Client, isAFK bool)
-	onAddFavorite      func(client *Client, songID string)
-	onRemoveFavorite   func(client *Client, songID string)
-	onAdminSetAdmin    func(client *Client, martynKey string, isAdmin bool) error
-	onAdminKick        func(client *Client, martynKey string, reason string) error
-	onAdminBlock       func(client *Client, martynKey string, durationMinutes int, reason string) error
-	onAdminUnblock     func(client *Client, martynKey string) error
-	onAdminSetAFK      func(client *Client, martynKey string, isAFK bool) error
-	onAdminPlayNext    func(client *Client) error
-	onAdminStartNow    func(client *Client) error
-	onAdminStop        func(client *Client) error
-	onAdminSetName     func(client *Client, martynKey string, displayName string) error
-	onAdminSetNameLock func(client *Client, martynKey string, locked bool) error
-	onAdminToggleBGM   func(client *Client) error
-	onAdminSetMessage  func(client *Client, message string) error
-	onClientDisconnect func(client *Client)
+	onQueueShuffle      func(client *Client)
+	onQueueRequeue      func(client *Client, songID string, martynKey string)
+	onSetAFK            func(client *Client, isAFK bool)
+	onAddFavorite       func(client *Client, songID string)
+	onRemoveFavorite    func(client *Client, songID string)
+	onAdminSetAdmin     func(client *Client, martynKey string, isAdmin bool) error
+	onAdminKick         func(client *Client, martynKey string, reason string) error
+	onAdminBlock        func(client *Client, martynKey string, durationMinutes int, reason string) error
+	onAdminUnblock      func(client *Client, martynKey string) error
+	onAdminSetAFK       func(client *Client, martynKey string, isAFK bool) error
+	onAdminPlayNext     func(client *Client) error
+	onAdminStartNow     func(client *Client) error
+	onAdminStop         func(client *Client) error
+	onAdminSetName      func(client *Client, martynKey string, displayName string) error
+	onAdminSetNameLock  func(client *Client, martynKey string, locked bool) error
+	onAdminToggleBGM    func(client *Client) error
+	onAdminSetMessage   func(client *Client, message string) error
+	onClientActivity    func(client *Client)
+	onClientDisconnect  func(client *Client)
 }
 
 // NewHub creates a new WebSocket hub
@@ -457,46 +475,48 @@ func (h *Hub) SetHandlers(handlers HubHandlers) {
 	h.onAdminSetNameLock = handlers.OnAdminSetNameLock
 	h.onAdminToggleBGM = handlers.OnAdminToggleBGM
 	h.onAdminSetMessage = handlers.OnAdminSetMessage
+	h.onClientActivity = handlers.OnClientActivity
 	h.onClientDisconnect = handlers.OnClientDisconnect
 }
 
 // HubHandlers contains all handler callbacks
 type HubHandlers struct {
-	OnHandshake        func(client *Client, payload HandshakePayload) (*models.Session, *models.RoomState)
-	OnSearch           func(client *Client, query string)
-	OnQueueAdd         func(client *Client, payload QueueAddPayload)
-	OnQueueRemove      func(client *Client, songID string)
-	OnQueueMove        func(client *Client, from int, to int)
-	OnQueueClear       func(client *Client)
-	OnPlay             func(client *Client)
-	OnPause            func(client *Client)
-	OnSkip             func(client *Client)
-	OnSeek             func(client *Client, position float64)
-	OnVocalAssist      func(client *Client, level models.VocalAssistLevel)
-	OnVolume           func(client *Client, volume float64)
-	OnKeyChange        func(client *Client, semitones int)
-	OnTempoChange      func(client *Client, speed float64)
-	OnSetDisplayName   func(client *Client, name string, avatarID string, avatarConfig *models.AvatarConfig)
+	OnHandshake         func(client *Client, payload HandshakePayload) (*models.Session, *models.RoomState)
+	OnSearch            func(client *Client, query string)
+	OnQueueAdd          func(client *Client, payload QueueAddPayload)
+	OnQueueRemove       func(client *Client, songID string)
+	OnQueueMove         func(client *Client, from int, to int)
+	OnQueueClear        func(client *Client)
+	OnPlay              func(client *Client)
+	OnPause             func(client *Client)
+	OnSkip              func(client *Client)
+	OnSeek              func(client *Client, position float64)
+	OnVocalAssist       func(client *Client, level models.VocalAssistLevel)
+	OnVolume            func(client *Client, volume float64)
+	OnKeyChange         func(client *Client, semitones int)
+	OnTempoChange       func(client *Client, speed float64)
+	OnSetDisplayName    func(client *Client, name string, avatarID string, avatarConfig *models.AvatarConfig)
 	OnSetPlaybackConfig func(client *Client, config models.PlaybackConfig)
 	OnSingerStart       func(client *Client)
-	OnQueueShuffle     func(client *Client)
-	OnQueueRequeue     func(client *Client, songID string, martynKey string)
-	OnSetAFK           func(client *Client, isAFK bool)
-	OnAddFavorite      func(client *Client, songID string)
-	OnRemoveFavorite   func(client *Client, songID string)
-	OnAdminSetAdmin    func(client *Client, martynKey string, isAdmin bool) error
-	OnAdminKick        func(client *Client, martynKey string, reason string) error
-	OnAdminBlock       func(client *Client, martynKey string, durationMinutes int, reason string) error
-	OnAdminUnblock     func(client *Client, martynKey string) error
-	OnAdminSetAFK      func(client *Client, martynKey string, isAFK bool) error
-	OnAdminPlayNext    func(client *Client) error
-	OnAdminStartNow    func(client *Client) error
-	OnAdminStop        func(client *Client) error
-	OnAdminSetName     func(client *Client, martynKey string, displayName string) error
-	OnAdminSetNameLock func(client *Client, martynKey string, locked bool) error
-	OnAdminToggleBGM   func(client *Client) error
-	OnAdminSetMessage  func(client *Client, message string) error
-	OnClientDisconnect func(client *Client)
+	OnQueueShuffle      func(client *Client)
+	OnQueueRequeue      func(client *Client, songID string, martynKey string)
+	OnSetAFK            func(client *Client, isAFK bool)
+	OnAddFavorite       func(client *Client, songID string)
+	OnRemoveFavorite    func(client *Client, songID string)
+	OnAdminSetAdmin     func(client *Client, martynKey string, isAdmin bool) error
+	OnAdminKick         func(client *Client, martynKey string, reason string) error
+	OnAdminBlock        func(client *Client, martynKey string, durationMinutes int, reason string) error
+	OnAdminUnblock      func(client *Client, martynKey string) error
+	OnAdminSetAFK       func(client *Client, martynKey string, isAFK bool) error
+	OnAdminPlayNext     func(client *Client) error
+	OnAdminStartNow     func(client *Client) error
+	OnAdminStop         func(client *Client) error
+	OnAdminSetName      func(client *Client, martynKey string, displayName string) error
+	OnAdminSetNameLock  func(client *Client, martynKey string, locked bool) error
+	OnAdminToggleBGM    func(client *Client) error
+	OnAdminSetMessage   func(client *Client, message string) error
+	OnClientActivity    func(client *Client) // any inbound message from an authenticated client
+	OnClientDisconnect  func(client *Client)
 }
 
 // readPump pumps messages from the WebSocket to the hub
@@ -509,6 +529,12 @@ func (c *Client) readPump() {
 		c.hub.unregister <- c
 		c.conn.Close()
 	}()
+
+	c.conn.SetReadLimit(maxMessageSize)
+	c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	c.conn.SetPongHandler(func(string) error {
+		return c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
 
 	for {
 		messageType, data, err := c.conn.ReadMessage()
@@ -523,6 +549,7 @@ func (c *Client) readPump() {
 		}
 
 		log.Printf("[WS DEBUG] Received message type %d from %s (%d bytes)", messageType, clientID, len(data))
+		c.conn.SetReadDeadline(time.Now().Add(pongWait))
 
 		var msg Message
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -546,23 +573,66 @@ func (c *Client) writePump() {
 	clientID := c.ipAddress
 	log.Printf("[WS DEBUG] writePump started for %s", clientID)
 
+	ticker := time.NewTicker(pingPeriod)
 	defer func() {
+		ticker.Stop()
 		log.Printf("[WS DEBUG] writePump closing for %s", clientID)
 		c.conn.Close()
 	}()
 
-	for message := range c.send {
-		log.Printf("[WS DEBUG] Sending message to %s (%d bytes)", clientID, len(message))
-		if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
-			log.Printf("[WS ERROR] Write failed for %s: %v", clientID, err)
-			return
+	for {
+		select {
+		case message, ok := <-c.send:
+			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if !ok {
+				log.Printf("[WS DEBUG] Send channel closed for %s", clientID)
+				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			log.Printf("[WS DEBUG] Sending message to %s (%d bytes)", clientID, len(message))
+			if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+				log.Printf("[WS ERROR] Write failed for %s: %v", clientID, err)
+				return
+			}
+		case <-ticker.C:
+			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				log.Printf("[WS DEBUG] Ping failed for %s: %v", clientID, err)
+				return
+			}
 		}
 	}
-	log.Printf("[WS DEBUG] Send channel closed for %s", clientID)
+}
+
+// requireAdmin sends a "Not authorized" error and returns false unless the
+// client has an admin session.
+func (c *Client) requireAdmin() bool {
+	if c.session == nil || !c.session.IsAdmin {
+		c.hub.SendTo(c, MsgError, map[string]string{"message": "Not authorized"})
+		return false
+	}
+	return true
 }
 
 // handleMessage processes incoming messages
 func (c *Client) handleMessage(msg Message) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[WS ERROR] panic handling '%s' from %s: %v\n%s", msg.Type, c.ipAddress, r, debug.Stack())
+		}
+	}()
+
+	// Everything except the handshake requires an authenticated session.
+	if msg.Type != MsgHandshake {
+		if c.session == nil {
+			c.hub.SendTo(c, MsgError, map[string]string{"message": "Not authenticated"})
+			return
+		}
+		if c.hub.onClientActivity != nil {
+			c.hub.onClientActivity(c)
+		}
+	}
+
 	switch msg.Type {
 	case MsgHandshake:
 		var payload HandshakePayload
@@ -613,6 +683,9 @@ func (c *Client) handleMessage(msg Message) {
 		}
 
 	case MsgQueueMove:
+		if !c.requireAdmin() {
+			return
+		}
 		var payload QueueMovePayload
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 			return
@@ -622,26 +695,41 @@ func (c *Client) handleMessage(msg Message) {
 		}
 
 	case MsgQueueClear:
+		if !c.requireAdmin() {
+			return
+		}
 		if c.hub.onQueueClear != nil {
 			c.hub.onQueueClear(c)
 		}
 
 	case MsgPlay:
+		if !c.requireAdmin() {
+			return
+		}
 		if c.hub.onPlay != nil {
 			c.hub.onPlay(c)
 		}
 
 	case MsgPause:
+		if !c.requireAdmin() {
+			return
+		}
 		if c.hub.onPause != nil {
 			c.hub.onPause(c)
 		}
 
 	case MsgSkip:
+		if !c.requireAdmin() {
+			return
+		}
 		if c.hub.onSkip != nil {
 			c.hub.onSkip(c)
 		}
 
 	case MsgSeek:
+		if !c.requireAdmin() {
+			return
+		}
 		var position float64
 		if err := json.Unmarshal(msg.Payload, &position); err != nil {
 			return
@@ -660,6 +748,9 @@ func (c *Client) handleMessage(msg Message) {
 		}
 
 	case MsgVolume:
+		if !c.requireAdmin() {
+			return
+		}
 		var volume float64
 		if err := json.Unmarshal(msg.Payload, &volume); err != nil {
 			return
@@ -1065,11 +1156,25 @@ func (h *Hub) KickClient(client *Client, reason string) {
 		return
 	}
 
-	// Send kicked message
+	// Send kicked message (best effort — may not flush before close)
 	h.SendTo(client, MsgKicked, map[string]string{"reason": reason})
 
-	// Close the connection
-	client.conn.Close()
+	// Deliver the reason reliably via a close frame, then close
+	client.CloseWithCode(CloseCodeKicked, reason)
+}
+
+// CloseWithCode writes a close control frame with the given application code
+// and reason, then closes the connection. The frame is written synchronously so
+// the client actually receives it. WriteControl is safe to call concurrently
+// with writePump's writes (gorilla/websocket docs).
+func (c *Client) CloseWithCode(code int, reason string) {
+	if len(reason) > 120 { // close reason payload is limited to 123 bytes
+		reason = reason[:120]
+	}
+	if err := c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second)); err != nil {
+		log.Printf("[WS DEBUG] close frame write failed for %s: %v", c.ipAddress, err)
+	}
+	c.conn.Close()
 }
 
 // DisconnectAll disconnects all clients with a reason

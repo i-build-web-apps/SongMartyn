@@ -135,6 +135,10 @@ type App struct {
 	// Idle state (showing holding screen, not playing a song) — protected by stateMu
 	idle bool
 
+	// userPaused is true after an explicit admin pause — protected by stateMu.
+	// The watchdog must not treat an intentional pause as a playback stall.
+	userPaused bool
+
 	// stateMu protects bgmActive, idle, bgmSettings from concurrent access
 	stateMu sync.RWMutex
 
@@ -159,8 +163,35 @@ type App struct {
 	diagnostics   DiagnosticsInfo
 	diagnosticsMu sync.RWMutex
 
+	// Playback watchdog state — ring buffer of recent events + stuck-countdown tracking
+	watchdogMu           sync.Mutex
+	watchdogEvents       []WatchdogEvent
+	watchdogLastCDSecs   int
+	watchdogLastCDSeen   time.Time
+	watchdogLastCDActive bool
+	watchdogCancel       context.CancelFunc
+	// Stall escalation: the first failing check only unpauses mpv; the song is
+	// reloaded only if the position still hasn't moved on the following check.
+	watchdogStallSeen bool
+	watchdogStallPos  float64
+
 	// mDNS server for local discovery
 	mdnsServer *zeroconf.Server
+}
+
+// WatchdogEvent describes a recovery action the watchdog took (or tried to).
+type WatchdogEvent struct {
+	Time    time.Time `json:"time"`
+	Kind    string    `json:"kind"`    // short identifier, e.g. "mpv_down"
+	Action  string    `json:"action"`  // "soft" | "hard" | "nuclear" | "noop"
+	Message string    `json:"message"` // human-readable detail
+}
+
+// HealthInvariant is a single pass/fail check returned by /api/admin/playback-health.
+type HealthInvariant struct {
+	Name   string `json:"name"`
+	Ok     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // Thread-safe accessors for fields protected by stateMu
@@ -175,6 +206,18 @@ func (app *App) isIdle() bool {
 	app.stateMu.RLock()
 	defer app.stateMu.RUnlock()
 	return app.idle
+}
+
+func (app *App) setUserPaused(v bool) {
+	app.stateMu.Lock()
+	app.userPaused = v
+	app.stateMu.Unlock()
+}
+
+func (app *App) isUserPaused() bool {
+	app.stateMu.RLock()
+	defer app.stateMu.RUnlock()
+	return app.userPaused
 }
 
 func (app *App) setBGMActive(v bool) {
@@ -1042,12 +1085,15 @@ func NewApp(config Config) (*App, error) {
 		}
 	}
 
-	// Load BGM settings from config
+	// Load BGM settings from config.
+	// Default to SomaFM Groove Salad (ambient/downtempo, listener-supported,
+	// no ads, no licensing issues) so a fresh install has a working BGM bed
+	// out of the box — first-time hosts don't have to configure anything.
 	app.bgmSettings = models.BGMSettings{
-		Enabled:    getEnvBool("BGM_ENABLED", false),
-		SourceType: models.BGMSourceType(getEnv("BGM_SOURCE", "youtube")),
-		URL:        getEnv("BGM_URL", ""),
-		Volume:     getEnvFloat("BGM_VOLUME", 50),
+		Enabled:    getEnvBool("BGM_ENABLED", true),
+		SourceType: models.BGMSourceType(getEnv("BGM_SOURCE", "icecast")),
+		URL:        getEnv("BGM_URL", "https://ice1.somafm.com/groovesalad-128-mp3"),
+		Volume:     getEnvFloat("BGM_VOLUME", 40),
 	}
 
 	// Load playback config
@@ -1105,6 +1151,7 @@ func (app *App) setupHandlers() {
 					app.hub.SendTo(client, websocket.MsgKicked, map[string]string{
 						"reason": "You are blocked: " + reason,
 					})
+					client.CloseWithCode(websocket.CloseCodeBlocked, "You are blocked: "+reason)
 					return nil, nil
 				}
 			}
@@ -1223,21 +1270,37 @@ func (app *App) setupHandlers() {
 			// Update holding screen if idle (don't interrupt active playback)
 			app.updateHoldingScreenIfIdle()
 
-			// Auto-start playback if this is the first song and autoplay mode is enabled
-			if wasEmpty && app.getPlaybackConfig().Mode == models.PlaybackModeAutoplay {
-				log.Println("First song added to empty queue (autoplay) - starting playback in 2 seconds")
-				// Brief delay to show "Next Up" on holding screen before playing
-				go func() {
-					time.Sleep(2 * time.Second)
-					app.playCurrentSong()
-					app.broadcastState()
-				}()
+			// The first song never auto-starts — someone must press Play (admin
+			// control bar) or Start-Your-Song (singer mode). This matches the
+			// streaming-platform convention and gives the host a deliberate
+			// "the party begins now" moment. If BGM is configured, make sure
+			// it's audible on the holding screen so it's clearly not broken.
+			if wasEmpty {
+				app.ensureBGMPlaying()
 			}
 
 			app.broadcastState()
 		},
 
 		OnQueueRemove: func(client *websocket.Client, songID string) {
+			// Guests may only remove their own songs; admins may remove any.
+			sess := client.GetSession()
+			if sess == nil || !sess.IsAdmin {
+				owned := false
+				if sess != nil {
+					for _, s := range app.queue.GetState().Songs {
+						if s.ID == songID {
+							owned = s.AddedBy == sess.MartynKey
+							break
+						}
+					}
+				}
+				if !owned {
+					app.hub.SendTo(client, websocket.MsgError, map[string]string{"message": "You can only remove your own songs"})
+					return
+				}
+			}
+
 			// Get the current singer's key before removal (for countdown logic)
 			currentSingerKey := ""
 			if current := app.queue.Current(); current != nil {
@@ -1296,6 +1359,7 @@ func (app *App) setupHandlers() {
 		},
 
 		OnPlay: func(client *websocket.Client) {
+			app.setUserPaused(false)
 			if err := app.mpv.Play(); err != nil {
 				log.Printf("Failed to play: %v", err)
 			}
@@ -1303,6 +1367,7 @@ func (app *App) setupHandlers() {
 		},
 
 		OnPause: func(client *websocket.Client) {
+			app.setUserPaused(true)
 			if err := app.mpv.Pause(); err != nil {
 				log.Printf("Failed to pause: %v", err)
 			}
@@ -1317,8 +1382,9 @@ func (app *App) setupHandlers() {
 				currentSingerKey = current.AddedBy
 			}
 			app.mpv.StopPlayback()
+			app.setUserPaused(false)
 			app.setIdle(true) // Set idle before queue advance to prevent premature "Now Playing"
-			if next := app.queue.Next(); next != nil {
+			if next := app.queue.Skip(); next != nil {
 				// Use countdown system for consistent transitions
 				app.startCountdown(currentSingerKey)
 			} else {
@@ -1432,7 +1498,7 @@ func (app *App) setupHandlers() {
 				config.Mode, config.CountdownTimer, config.AutoplayDelay, client.GetSession().DisplayName)
 			// Persist to config file
 			saveConfigValue(map[string]string{
-				"PLAYBACK_MODE":  string(config.Mode),
+				"PLAYBACK_MODE":   string(config.Mode),
 				"COUNTDOWN_TIMER": strconv.Itoa(config.CountdownTimer),
 				"AUTOPLAY_DELAY":  strconv.Itoa(config.AutoplayDelay),
 			})
@@ -1671,9 +1737,20 @@ func (app *App) setupHandlers() {
 			if err := app.mpv.StopPlayback(); err != nil {
 				log.Printf("Warning: failed to stop playback: %v", err)
 			}
-			// Skip current song (moves it to history)
+			// Cancel any pending YouTube download-wait so it can't auto-start the song
+			if app.ytDownloadCancel != nil {
+				app.ytDownloadCancel()
+				app.ytDownloadCancel = nil
+			}
+			// Only move the current song to history if it was actually playing.
+			// Stopping while idle (holding screen / countdown) must not discard
+			// the upcoming song.
+			wasIdle := app.isIdle()
+			app.setUserPaused(false)
 			app.setIdle(true) // Set idle before queue advance to prevent premature "Now Playing"
-			app.queue.Skip()
+			if !wasIdle {
+				app.queue.Skip()
+			}
 			// Brief delay to ensure MPV is ready for new content
 			time.Sleep(100 * time.Millisecond)
 			// Start BGM if enabled, otherwise show holding screen
@@ -1756,9 +1833,15 @@ func (app *App) setupHandlers() {
 				log.Printf("Warning: Failed to save holding message to config: %v", err)
 			}
 
-			// Refresh the holding screen to show the new message
-			app.showHoldingScreen()
+			// Refresh the holding screen to show the new message (only if idle)
+			app.updateHoldingScreenIfIdle()
 			return nil
+		},
+
+		OnClientActivity: func(client *websocket.Client) {
+			if sess := client.GetSession(); sess != nil {
+				app.sessions.Touch(sess.MartynKey)
+			}
 		},
 
 		OnClientDisconnect: func(client *websocket.Client) {
@@ -1841,6 +1924,11 @@ func (app *App) getRoomState() models.RoomState {
 	bgm := app.getBGMSettings()
 	playerState.BGMEnabled = bgm.Enabled
 	playerState.Idle = app.isIdle()
+	if playerState.Idle {
+		// While idle the current song is "up next", not playing — don't let a
+		// stale mpv flag make the frontend render "Now Playing".
+		playerState.IsPlaying = false
+	}
 
 	// Get countdown state safely
 	app.countdownMu.Lock()
@@ -1973,6 +2061,298 @@ func (app *App) broadcastClientList() {
 }
 
 // playCurrentSong starts playing the current song in the queue
+// -----------------------------------------------------------------------------
+// Playback watchdog
+//
+// The watchdog runs as a background goroutine and ticks every 5 seconds. On
+// each tick it inspects a set of invariants about the playback pipeline; if
+// an invariant fails, it applies graduated recovery (soft → hard → nuclear).
+// Every event is appended to a bounded ring buffer and surfaced via
+// /api/admin/playback-health so the admin UI can show recent history and the
+// host can manually trigger recovery actions without restarting the server.
+// -----------------------------------------------------------------------------
+
+// logWatchdogEvent appends an event to the ring buffer (keeps last 50).
+func (app *App) logWatchdogEvent(kind, action, message string) {
+	app.watchdogMu.Lock()
+	defer app.watchdogMu.Unlock()
+	app.watchdogEvents = append(app.watchdogEvents, WatchdogEvent{
+		Time:    time.Now(),
+		Kind:    kind,
+		Action:  action,
+		Message: message,
+	})
+	if len(app.watchdogEvents) > 50 {
+		app.watchdogEvents = app.watchdogEvents[len(app.watchdogEvents)-50:]
+	}
+	log.Printf("[watchdog] %s (%s): %s", kind, action, message)
+}
+
+// recentWatchdogEvents returns a copy of the event ring buffer, newest first.
+func (app *App) recentWatchdogEvents() []WatchdogEvent {
+	app.watchdogMu.Lock()
+	defer app.watchdogMu.Unlock()
+	out := make([]WatchdogEvent, len(app.watchdogEvents))
+	copy(out, app.watchdogEvents)
+	// reverse in-place (newest first)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// startPlaybackWatchdog kicks off the background health goroutine.
+func (app *App) startPlaybackWatchdog() {
+	ctx, cancel := context.WithCancel(context.Background())
+	app.watchdogCancel = cancel
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		// Give the app a moment to settle before the first check
+		time.Sleep(5 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				app.checkPlaybackHealth()
+			}
+		}
+	}()
+	log.Println("[watchdog] Playback health watchdog started (5s interval)")
+}
+
+// evaluateHealth returns the current invariants. Used by both the watchdog
+// recovery logic and the /api/admin/playback-health endpoint.
+func (app *App) evaluateHealth() []HealthInvariant {
+	current := app.queue.Current()
+	player, _ := app.mpv.GetState()
+	idle := app.isIdle()
+
+	app.countdownMu.Lock()
+	cd := app.countdown
+	app.countdownMu.Unlock()
+
+	bgm := app.getBGMSettings()
+	bgmActive := app.isBGMActive()
+
+	queueState := app.queue.GetState()
+	queueEmpty := queueState.Position >= len(queueState.Songs)
+
+	mpvRunning := app.mpv.IsRunning()
+
+	// yt-dlp wait = current song is a YouTube song whose download isn't ready
+	ytWaiting := false
+	if current != nil && strings.HasPrefix(current.ID, "youtube:") && app.ytDownloader != nil {
+		videoID := strings.TrimPrefix(current.ID, "youtube:")
+		if st := app.ytDownloader.GetState(videoID); st != nil && (st.Status == ytdl.StatusPending || st.Status == ytdl.StatusDownloading) {
+			ytWaiting = true
+		}
+	}
+
+	invs := []HealthInvariant{}
+
+	invs = append(invs, HealthInvariant{
+		Name:   "mpv_running",
+		Ok:     mpvRunning,
+		Detail: fmt.Sprintf("mpv.IsRunning() = %v", mpvRunning),
+	})
+
+	userPaused := app.isUserPaused()
+	stallBad := current != nil && !idle && !player.IsPlaying && !cd.Active && !ytWaiting && mpvRunning && !userPaused
+	invs = append(invs, HealthInvariant{
+		Name: "no_playback_stall",
+		Ok:   !stallBad,
+		Detail: fmt.Sprintf("current=%v idle=%v playing=%v countdown=%v ytWait=%v userPaused=%v",
+			current != nil, idle, player.IsPlaying, cd.Active, ytWaiting, userPaused),
+	})
+
+	// Stuck countdown: same seconds value observed for >3 ticks (15s)
+	cdStuck := false
+	app.watchdogMu.Lock()
+	if cd.Active && app.watchdogLastCDActive && cd.SecondsRemaining == app.watchdogLastCDSecs &&
+		time.Since(app.watchdogLastCDSeen) > 15*time.Second {
+		cdStuck = true
+	}
+	app.watchdogMu.Unlock()
+	invs = append(invs, HealthInvariant{
+		Name: "countdown_progressing",
+		Ok:   !cdStuck,
+		Detail: fmt.Sprintf("countdown.active=%v seconds=%d (stuck>%v?)",
+			cd.Active, cd.SecondsRemaining, 15*time.Second),
+	})
+
+	bgmShouldBePlaying := bgm.Enabled && bgm.URL != "" && idle && !cd.Active && !player.IsPlaying
+	bgmBad := bgmShouldBePlaying && !bgmActive
+	invs = append(invs, HealthInvariant{
+		Name:   "bgm_matches_state",
+		Ok:     !bgmBad,
+		Detail: fmt.Sprintf("configured=%v active=%v shouldPlay=%v", bgm.Enabled && bgm.URL != "", bgmActive, bgmShouldBePlaying),
+	})
+
+	idleMismatch := queueEmpty && !idle && !ytWaiting
+	invs = append(invs, HealthInvariant{
+		Name:   "idle_matches_queue",
+		Ok:     !idleMismatch,
+		Detail: fmt.Sprintf("queueEmpty=%v idle=%v", queueEmpty, idle),
+	})
+
+	return invs
+}
+
+// checkPlaybackHealth is the watchdog's per-tick evaluation + recovery.
+func (app *App) checkPlaybackHealth() {
+	// Update stuck-countdown tracking at the top, so evaluateHealth sees the
+	// current snapshot when it runs.
+	app.countdownMu.Lock()
+	cd := app.countdown
+	app.countdownMu.Unlock()
+	app.watchdogMu.Lock()
+	if cd.Active && (!app.watchdogLastCDActive || cd.SecondsRemaining != app.watchdogLastCDSecs) {
+		app.watchdogLastCDSecs = cd.SecondsRemaining
+		app.watchdogLastCDSeen = time.Now()
+	}
+	app.watchdogLastCDActive = cd.Active
+	app.watchdogMu.Unlock()
+
+	// Recovery: walk invariants, handle the first failure. Handling one per tick
+	// prevents cascade effects (e.g. restarting mpv and immediately declaring
+	// "no playback" on the same pass).
+	for _, inv := range app.evaluateHealth() {
+		if inv.Ok {
+			if inv.Name == "no_playback_stall" {
+				app.watchdogMu.Lock()
+				app.watchdogStallSeen = false
+				app.watchdogMu.Unlock()
+			}
+			continue
+		}
+		switch inv.Name {
+		case "mpv_running":
+			app.logWatchdogEvent("mpv_down", "hard", "mpv is not running — restarting")
+			if err := app.mpv.Restart(); err != nil {
+				app.logWatchdogEvent("mpv_restart_failed", "nuclear", err.Error())
+				return
+			}
+			// If we had a song playing, re-kick it after restart.
+			if app.queue.Current() != nil && !app.isIdle() {
+				go app.playCurrentSong()
+			} else {
+				app.ensureBGMPlaying()
+				app.showHoldingScreen()
+			}
+			return
+
+		case "no_playback_stall":
+			// The common case is "song loaded while mpv was paused at 0:00", so
+			// just unpause first. Only reload if the position still hasn't moved
+			// by the next check.
+			player, _ := app.mpv.GetState()
+			app.watchdogMu.Lock()
+			stuck := app.watchdogStallSeen && player.Position == app.watchdogStallPos
+			app.watchdogStallSeen = true
+			app.watchdogStallPos = player.Position
+			if stuck {
+				app.watchdogStallSeen = false
+			}
+			app.watchdogMu.Unlock()
+
+			if !stuck {
+				app.logWatchdogEvent("playback_stalled", "soft", "current song set but nothing playing — unpausing mpv")
+				if err := app.mpv.Play(); err != nil {
+					log.Printf("watchdog: unpause failed: %v", err)
+				}
+				return
+			}
+			app.logWatchdogEvent("playback_stalled", "hard", "still stalled after unpause and position not advancing — re-invoking playCurrentSong")
+			go app.playCurrentSong()
+			return
+
+		case "countdown_progressing":
+			app.logWatchdogEvent("countdown_stuck", "hard", "countdown seconds not decrementing — cancelling and advancing")
+			app.countdownMu.Lock()
+			app.cancelCountdownLocked()
+			app.countdown.Active = false
+			app.countdownMu.Unlock()
+			go app.playNextSongNow()
+			return
+
+		case "bgm_matches_state":
+			app.logWatchdogEvent("bgm_silent", "soft", "holding screen active but BGM isn't playing — starting BGM")
+			app.ensureBGMPlaying()
+			return
+
+		case "idle_matches_queue":
+			app.logWatchdogEvent("idle_mismatch", "soft", "queue empty but player not idle — resetting to holding screen")
+			app.setIdle(true)
+			app.ensureBGMPlaying()
+			app.showHoldingScreen()
+			app.broadcastState()
+			return
+		}
+	}
+}
+
+// recoverPlayback performs an admin-requested recovery action and returns a
+// short description of what happened.
+func (app *App) recoverPlayback(action string) (string, error) {
+	switch action {
+	case "kick":
+		app.logWatchdogEvent("admin_kick", "soft", "admin requested kick-playback")
+		go app.playCurrentSong()
+		return "kicked playback", nil
+	case "restart-mpv":
+		app.logWatchdogEvent("admin_restart_mpv", "hard", "admin requested mpv restart")
+		if err := app.mpv.Restart(); err != nil {
+			return "", err
+		}
+		if app.queue.Current() != nil && !app.isIdle() {
+			go app.playCurrentSong()
+			return "mpv restarted, re-kicking current song", nil
+		}
+		app.showHoldingScreen()
+		app.ensureBGMPlaying()
+		return "mpv restarted", nil
+	case "nuclear":
+		app.logWatchdogEvent("admin_nuclear_reset", "nuclear", "admin requested nuclear reset")
+		// Cancel any pending download-wait
+		if app.ytDownloadCancel != nil {
+			app.ytDownloadCancel()
+			app.ytDownloadCancel = nil
+		}
+		// Cancel any countdown
+		app.countdownMu.Lock()
+		app.cancelCountdownLocked()
+		app.countdown.Active = false
+		app.countdownMu.Unlock()
+		// Skip the current song (if stuck) so we land on the next one or empty
+		app.queue.Skip()
+		// Stop any mpv playback and restart
+		_ = app.mpv.StopPlayback()
+		app.setIdle(true)
+		app.showHoldingScreen()
+		app.ensureBGMPlaying()
+		app.broadcastState()
+		return "nuclear reset applied (cleared countdown, skipped current song, reset to holding screen)", nil
+	default:
+		return "", fmt.Errorf("unknown action: %s", action)
+	}
+}
+
+// ensureBGMPlaying starts BGM if it is configured + enabled and not already
+// playing. Safe to call from any "show holding screen" code path — it's the
+// one-stop way to say "there should be music right now if the user wants it".
+func (app *App) ensureBGMPlaying() {
+	if app.isBGMActive() {
+		return
+	}
+	bgm := app.getBGMSettings()
+	if !bgm.Enabled || bgm.URL == "" {
+		return
+	}
+	app.startBGM()
+}
+
 // startBGM starts background music playback with holding screen visible
 func (app *App) startBGM() {
 	bgm := app.getBGMSettings()
@@ -2015,8 +2395,10 @@ func (app *App) stopBGM() {
 
 	log.Println("Stopping BGM with fade-out")
 
-	// Stop the BGM audio with 2-second fade-out
-	if err := app.mpv.StopBGMWithFade(2 * time.Second); err != nil {
+	// Short fade-out (800ms) — long enough to avoid a jarring cut, short
+	// enough that the karaoke song feels like it starts promptly when BGM
+	// hands off to it.
+	if err := app.mpv.StopBGMWithFade(800 * time.Millisecond); err != nil {
 		log.Printf("Failed to stop BGM audio: %v", err)
 	}
 
@@ -2141,6 +2523,13 @@ func (app *App) showHoldingScreen() {
 		return
 	}
 
+	// A song may have started (e.g. admin "Start Now") while we were generating
+	// the image — never replace live playback with the holding screen.
+	if !app.isIdle() {
+		log.Println("showHoldingScreen: song started during generation — not replacing playback")
+		return
+	}
+
 	// If BGM is active, update just the image while keeping audio playing
 	if app.isBGMActive() {
 		if err := app.mpv.UpdateBGMImage(imagePath); err != nil {
@@ -2181,6 +2570,9 @@ func (app *App) cancelCountdownLocked() {
 		app.autoplayDelayCancel()
 		app.autoplayDelayCancel = nil
 	}
+	// A cancelled countdown must never linger as "active" — tick goroutines
+	// check this flag to exit, and the frontend renders it.
+	app.countdown.Active = false
 }
 
 // startCountdown starts the inter-song countdown using the configured timer.
@@ -2227,7 +2619,10 @@ func (app *App) startCountdown(currentSingerKey string) {
 	// Unlock BEFORE calling broadcastState to avoid deadlock
 	app.countdownMu.Unlock()
 
-	// Show holding screen with next up info
+	// Show holding screen with next up info, and keep BGM playing underneath
+	// so the crowd has a musical backdrop during the transition — silence
+	// between songs is the enemy of momentum at a home karaoke night.
+	app.ensureBGMPlaying()
 	app.showHoldingScreen()
 	app.broadcastState()
 
@@ -2255,8 +2650,13 @@ func (app *App) startCountdown(currentSingerKey string) {
 				}
 
 				app.countdownMu.Unlock()
-				// Update holding screen with new countdown number, then broadcast
-				app.showHoldingScreen()
+				// Update holding screen with new countdown number, then broadcast.
+				// Bail if this countdown was cancelled meanwhile (e.g. "Start Now")
+				// so a late tick can't replace the song that just started.
+				if ctx.Err() != nil {
+					return
+				}
+				app.updateHoldingScreenIfIdle()
 				app.broadcastState()
 			}
 		}
@@ -2275,7 +2675,8 @@ func (app *App) startAutoplayDelay(currentSingerKey string) {
 
 	log.Printf("Autoplay delay: waiting %d seconds before countdown", delay)
 
-	// Show holding screen during delay
+	// Show holding screen during delay, with BGM underneath.
+	app.ensureBGMPlaying()
 	app.showHoldingScreen()
 	app.broadcastState()
 
@@ -2311,11 +2712,10 @@ func (app *App) startPlayCountdown(seconds int) {
 		log.Println("[DEBUG] MPV is running")
 	}
 
-	// Stop BGM immediately when countdown starts
-	if app.isBGMActive() {
-		log.Println("[DEBUG] Stopping BGM for countdown")
-		app.stopBGM()
-	}
+	// BGM continues to play during the countdown window and is faded out by
+	// playCurrentSong when the song actually starts — keeps the room musical
+	// right up to the moment the karaoke track kicks in.
+	app.ensureBGMPlaying()
 
 	app.countdownMu.Lock()
 	log.Println("[DEBUG] Acquired countdown mutex")
@@ -2394,8 +2794,13 @@ func (app *App) startPlayCountdown(seconds int) {
 				}
 
 				app.countdownMu.Unlock()
-				// Update holding screen with new countdown number, then broadcast
-				app.showHoldingScreen()
+				// Update holding screen with new countdown number, then broadcast.
+				// Bail if this countdown was cancelled meanwhile (e.g. "Start Now")
+				// so a late tick can't replace the song that just started.
+				if ctx.Err() != nil {
+					return
+				}
+				app.updateHoldingScreenIfIdle()
 				app.broadcastState()
 			}
 		}
@@ -2423,6 +2828,26 @@ func (app *App) playNextSongNow() {
 	app.broadcastState()
 }
 
+// prefetchUpcomingDownloads kicks off yt-dlp downloads for the next n YouTube
+// songs after the current position. StartDownload is a no-op if the song is
+// already downloading, pending, or cached — so calling it repeatedly is safe.
+func (app *App) prefetchUpcomingDownloads(n int) {
+	if app.ytDownloader == nil || n <= 0 {
+		return
+	}
+	qs := app.queue.GetState()
+	started := 0
+	for i := qs.Position + 1; i < len(qs.Songs) && started < n; i++ {
+		s := qs.Songs[i]
+		if !strings.HasPrefix(s.ID, "youtube:") {
+			continue
+		}
+		videoID := strings.TrimPrefix(s.ID, "youtube:")
+		app.ytDownloader.StartDownload(videoID)
+		started++
+	}
+}
+
 func (app *App) playCurrentSong() {
 	// Cancel any outstanding YouTube download-wait goroutine
 	if app.ytDownloadCancel != nil {
@@ -2445,6 +2870,7 @@ func (app *App) playCurrentSong() {
 
 	// Mark as not idle (playing a song)
 	app.setIdle(false)
+	app.setUserPaused(false)
 
 	song := app.queue.Current()
 	if song == nil {
@@ -2452,11 +2878,30 @@ func (app *App) playCurrentSong() {
 		return
 	}
 
+	// Kick off downloads for the next couple of upcoming YouTube songs so they
+	// are (likely) ready by the time the queue advances — eliminates the
+	// "stall at song transition" problem for typical party queues.
+	app.prefetchUpcomingDownloads(2)
+
 	// Handle YouTube songs: wait for download if not ready
 	if strings.HasPrefix(song.ID, "youtube:") && app.ytDownloader != nil {
 		videoID := strings.TrimPrefix(song.ID, "youtube:")
 
-		if fp := app.ytDownloader.GetFilePath(videoID); fp != "" {
+		// Use cached file only if it actually still exists on disk. The
+		// downloader's in-memory state can think a file is ready when the user
+		// has cleared the cache dir manually.
+		fp := app.ytDownloader.GetFilePath(videoID)
+		if fp != "" {
+			if _, err := os.Stat(fp); err != nil {
+				log.Printf("Cached YouTube file missing for %s (%s): %v — re-downloading", videoID, fp, err)
+				// Drop the stale Ready state so StartDownload below actually re-downloads
+				// (otherwise GetFilePath keeps returning the missing path forever).
+				app.ytDownloader.Invalidate(videoID)
+				fp = ""
+			}
+		}
+
+		if fp != "" {
 			// Already downloaded — update the song's VideoURL
 			song.VideoURL = fp
 			app.queue.UpdateVideoURL(song.ID, fp)
@@ -2469,9 +2914,12 @@ func (app *App) playCurrentSong() {
 				return
 			}
 
-			// Still downloading (or pending) — show holding screen and poll
+			// Still downloading (or pending) — show holding screen and poll.
+			// Keep BGM playing so the wait is obviously-working rather than a
+			// silent hang.
 			log.Printf("Waiting for YouTube download: %s", videoID)
 			app.setIdle(true)
+			app.ensureBGMPlaying()
 			app.showHoldingScreen()
 			app.broadcastState()
 
@@ -2484,6 +2932,7 @@ func (app *App) playCurrentSong() {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			app.ytDownloadCancel = cancel
+			waitStart := time.Now()
 
 			go func() {
 				defer cancel()
@@ -2502,6 +2951,12 @@ func (app *App) playCurrentSong() {
 						return
 					case <-ticker.C:
 						if fp := app.ytDownloader.GetFilePath(videoID); fp != "" {
+							if _, err := os.Stat(fp); err != nil {
+								log.Printf("YouTube file for %s reported ready but missing (%s): %v — re-downloading", videoID, fp, err)
+								app.ytDownloader.Invalidate(videoID)
+								app.ytDownloader.StartDownload(videoID)
+								continue
+							}
 							song.VideoURL = fp
 							app.queue.UpdateVideoURL(song.ID, fp)
 							app.setIdle(false)
@@ -2516,6 +2971,17 @@ func (app *App) playCurrentSong() {
 							app.broadcastState()
 							return
 						}
+						// Fail fast if yt-dlp never transitioned out of pending — usually
+						// means the binary crashed, is missing, or was rate-limited.
+						if st != nil && st.Status == ytdl.StatusPending && time.Since(waitStart) > 15*time.Second {
+							log.Printf("YouTube download stuck pending for %s (yt-dlp not progressing) — skipping", videoID)
+							app.handleSongLoadError(song)
+							app.broadcastState()
+							return
+						}
+						// Periodic state rebroadcast so the frontend sees progress updates
+						// while waiting on the holding screen.
+						app.broadcastState()
 					}
 				}
 			}()
@@ -2667,6 +3133,13 @@ func (app *App) Run() {
 		// This prevents unexpected playback when restarting the server
 		log.Println("Startup - showing holding screen (manual play required)")
 		app.showHoldingScreen()
+		// If BGM is configured, begin playing it right away so the room has a
+		// musical backdrop while guests arrive and admin gets set up.
+		app.ensureBGMPlaying()
+		// Start the playback health watchdog — detects and recovers from
+		// common stall states so the party never gets stuck in a bad state
+		// that requires a server restart to escape.
+		app.startPlaybackWatchdog()
 	}()
 
 	// Setup routes
@@ -2678,7 +3151,7 @@ func (app *App) Run() {
 	// API endpoints
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"status":"ok","version":"0.1.0"}`))
+		fmt.Fprintf(w, `{"status":"ok","version":%q}`, version)
 	})
 
 	// Public status endpoint
@@ -2732,6 +3205,9 @@ func (app *App) Run() {
 	mux.HandleFunc("/api/admin/player", app.admin.Middleware(app.handlePlayer))
 	mux.HandleFunc("/api/admin/database", app.admin.Middleware(app.handleDatabase))
 	mux.HandleFunc("/api/admin/bgm", app.admin.Middleware(app.handleBGM))
+	mux.HandleFunc("/api/admin/preset", app.admin.Middleware(app.handlePlaybackPreset))
+	mux.HandleFunc("/api/admin/playback-health", app.admin.Middleware(app.handlePlaybackHealth))
+	mux.HandleFunc("/api/admin/playback-recover", app.admin.Middleware(app.handlePlaybackRecover))
 	mux.HandleFunc("/api/admin/holding-message", app.admin.Middleware(app.handleHoldingMessage))
 	mux.HandleFunc("/api/admin/icecast-streams", app.admin.Middleware(app.handleIcecastStreams))
 	mux.HandleFunc("/api/admin/browse-dirs", app.admin.Middleware(app.handleBrowseDirs))
@@ -4475,6 +4951,209 @@ func (app *App) handleBGM(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// PlaybackPreset bundles playback, BGM, and feature settings that a named
+// preset (Party/KJ) controls. The frontend uses the same value set to decide
+// when the current state is "Custom" rather than one of the named presets.
+type PlaybackPreset struct {
+	Name              string              `json:"name"`
+	Label             string              `json:"label"`
+	Mode              models.PlaybackMode `json:"mode"`
+	CountdownTimer    int                 `json:"countdown_timer"`
+	AutoplayDelay     int                 `json:"autoplay_delay"`
+	BGMVolume         float64             `json:"bgm_volume"`
+	SingerNameOverlay bool                `json:"singer_name_overlay"`
+	FairRotation      bool                `json:"fair_rotation"`
+}
+
+// playbackPresets is the single source of truth for named preset values.
+// Keep this in sync with the preset matcher in the frontend admin UI.
+var playbackPresets = map[string]PlaybackPreset{
+	"party": {
+		Name:              "party",
+		Label:             "Party",
+		Mode:              models.PlaybackModeAutoplay,
+		CountdownTimer:    5,
+		AutoplayDelay:     0,
+		BGMVolume:         40,
+		SingerNameOverlay: false,
+		FairRotation:      false,
+	},
+	"kj": {
+		Name:              "kj",
+		Label:             "KJ",
+		Mode:              models.PlaybackModeAdmin,
+		CountdownTimer:    15,
+		AutoplayDelay:     0,
+		BGMVolume:         30,
+		SingerNameOverlay: true,
+		FairRotation:      true,
+	},
+}
+
+// handlePlaybackPreset handles GET/POST /api/admin/preset.
+// GET returns the list of presets so the frontend can render the selector and
+// detect which preset (if any) matches the current state. POST with
+// `{"name": "party"|"kj"}` atomically applies all the settings in that preset.
+func (app *App) handlePlaybackPreset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	switch r.Method {
+	case http.MethodGet:
+		list := make([]PlaybackPreset, 0, len(playbackPresets))
+		for _, p := range playbackPresets {
+			list = append(list, p)
+		}
+		// Stable order: party, kj
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Name == "party" {
+				return true
+			}
+			if list[j].Name == "party" {
+				return false
+			}
+			return list[i].Name < list[j].Name
+		})
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"presets": list,
+		})
+
+	case http.MethodPost:
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"message": "Invalid request"})
+			return
+		}
+		preset, ok := playbackPresets[strings.ToLower(body.Name)]
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"message": "Unknown preset: " + body.Name})
+			return
+		}
+
+		// Apply playback config (mode, countdown, delay)
+		app.setPlaybackConfig(models.PlaybackConfig{
+			Mode:           preset.Mode,
+			CountdownTimer: preset.CountdownTimer,
+			AutoplayDelay:  preset.AutoplayDelay,
+		})
+
+		// Apply feature settings (singer name overlay, fair rotation)
+		app.config.SingerNameOverlay = preset.SingerNameOverlay
+		app.config.FairRotationEnabled = preset.FairRotation
+		app.queue.SetFairRotation(preset.FairRotation)
+
+		// Apply BGM volume — preserve URL/source/enabled from existing settings
+		existing := app.getBGMSettings()
+		existing.Volume = preset.BGMVolume
+		app.setBGMSettings(existing)
+		// If BGM is currently playing, nudge the live mpv volume so the change
+		// is audible immediately rather than on next BGM start.
+		if app.isBGMActive() {
+			if err := app.mpv.SetVolume(preset.BGMVolume); err != nil {
+				log.Printf("preset: failed to update live BGM volume: %v", err)
+			}
+		}
+
+		// Persist to config file so the preset choice survives a restart.
+		_ = saveConfigValue(map[string]string{
+			"PLAYBACK_MODE":         string(preset.Mode),
+			"COUNTDOWN_TIMER":       fmt.Sprintf("%d", preset.CountdownTimer),
+			"AUTOPLAY_DELAY":        fmt.Sprintf("%d", preset.AutoplayDelay),
+			"BGM_VOLUME":            fmt.Sprintf("%.0f", preset.BGMVolume),
+			"SINGER_NAME_OVERLAY":   boolToConfig(preset.SingerNameOverlay),
+			"FAIR_ROTATION_ENABLED": boolToConfig(preset.FairRotation),
+		})
+
+		log.Printf("Playback preset applied: %s (mode=%s, countdown=%ds, bgm_volume=%.0f, overlay=%v, rotation=%v)",
+			preset.Name, preset.Mode, preset.CountdownTimer, preset.BGMVolume,
+			preset.SingerNameOverlay, preset.FairRotation)
+
+		app.broadcastState()
+
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "ok",
+			"applied": preset,
+		})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// handlePlaybackHealth handles GET /api/admin/playback-health.
+// Returns the current set of invariants (pass/fail) plus the recent watchdog
+// event log. Used by the Diagnostics UI to show "is the playback pipeline
+// happy right now?".
+func (app *App) handlePlaybackHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	invariants := app.evaluateHealth()
+	allOk := true
+	for _, inv := range invariants {
+		if !inv.Ok {
+			allOk = false
+			break
+		}
+	}
+
+	current := app.queue.Current()
+	player, _ := app.mpv.GetState()
+	app.countdownMu.Lock()
+	cd := app.countdown
+	app.countdownMu.Unlock()
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"healthy":    allOk,
+		"invariants": invariants,
+		"snapshot": map[string]interface{}{
+			"current_song":           current,
+			"is_playing":             player.IsPlaying,
+			"idle":                   app.isIdle(),
+			"bgm_active":             app.isBGMActive(),
+			"countdown":              cd,
+			"mpv_running":            app.mpv.IsRunning(),
+			"yt_download_cancel_set": app.ytDownloadCancel != nil,
+		},
+		"events": app.recentWatchdogEvents(),
+	})
+}
+
+// handlePlaybackRecover handles POST /api/admin/playback-recover.
+// Body: {"action": "kick"|"restart-mpv"|"nuclear"}. Applies the requested
+// manual recovery. The admin UI exposes these as buttons in Diagnostics.
+func (app *App) handlePlaybackRecover(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"message": "Invalid request"})
+		return
+	}
+	msg, err := app.recoverPlayback(body.Action)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"message": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": msg,
+	})
 }
 
 // handleHoldingMessage handles GET /api/admin/holding-message - get current holding screen message

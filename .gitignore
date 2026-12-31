@@ -75,3 +75,13 @@ tmp/
 temp/
 *.tmp
 *.temp
+
+# Obsidian vault symlink
+Documentation
+docs_old
+
+# Local build artefacts / media never to be committed
+/songmartyn
+Songs More/
+img*.png
+img*.jpeg

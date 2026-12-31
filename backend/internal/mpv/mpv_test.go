@@ -305,12 +305,12 @@ func TestPitchScaleCalculation(t *testing.T) {
 		minScale  float64
 		maxScale  float64
 	}{
-		{0, 0.999, 1.001},     // 0 semitones = 1.0
-		{12, 1.999, 2.001},    // +12 semitones = 2.0 (octave up)
-		{-12, 0.499, 0.501},   // -12 semitones = 0.5 (octave down)
-		{1, 1.059, 1.060},     // +1 semitone
-		{-1, 0.943, 0.944},    // -1 semitone
-		{7, 1.498, 1.499},     // +7 semitones (perfect fifth)
+		{0, 0.999, 1.001},   // 0 semitones = 1.0
+		{12, 1.999, 2.001},  // +12 semitones = 2.0 (octave up)
+		{-12, 0.499, 0.501}, // -12 semitones = 0.5 (octave down)
+		{1, 1.059, 1.060},   // +1 semitone
+		{-1, 0.943, 0.944},  // -1 semitone
+		{7, 1.498, 1.499},   // +7 semitones (perfect fifth)
 	}
 
 	for _, tc := range testCases {
@@ -342,12 +342,12 @@ func TestTempoClamping(t *testing.T) {
 		input    float64
 		expected float64
 	}{
-		{0.25, 0.5},  // Below minimum, should clamp to 0.5
-		{0.5, 0.5},   // At minimum
-		{1.0, 1.0},   // Normal speed
-		{1.5, 1.5},   // Valid speed
-		{2.0, 2.0},   // At maximum
-		{3.0, 2.0},   // Above maximum, should clamp to 2.0
+		{0.25, 0.5}, // Below minimum, should clamp to 0.5
+		{0.5, 0.5},  // At minimum
+		{1.0, 1.0},  // Normal speed
+		{1.5, 1.5},  // Valid speed
+		{2.0, 2.0},  // At maximum
+		{3.0, 2.0},  // Above maximum, should clamp to 2.0
 	}
 
 	for _, tc := range testCases {
@@ -684,8 +684,8 @@ func TestDisplaySettingsAutoDetect(t *testing.T) {
 
 	// Explicitly set auto-detect
 	settings := DisplaySettings{
-		TargetDisplay:  "",  // Empty = auto
-		ScreenIndex:    -1,  // -1 = auto-detect/primary
+		TargetDisplay:  "", // Empty = auto
+		ScreenIndex:    -1, // -1 = auto-detect/primary
 		AutoFullscreen: false,
 	}
 

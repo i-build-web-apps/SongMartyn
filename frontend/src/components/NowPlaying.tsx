@@ -1,4 +1,4 @@
-import { useRoomStore, selectCurrentSong, selectIsPlaying, selectActiveSessions } from '../stores/roomStore';
+import { useRoomStore, selectCurrentSong, selectIsPlaying, selectActiveSessions, selectCountdown, selectPlaybackConfig } from '../stores/roomStore';
 import { buildAvatarUrl } from './AvatarCreator';
 import type { Session, AvatarConfig } from '../types';
 
@@ -71,6 +71,8 @@ export function NowPlaying() {
   const isPlaying = useRoomStore(selectIsPlaying);
   const sessions = useRoomStore(selectActiveSessions);
   const player = useRoomStore((state) => state.player);
+  const countdown = useRoomStore(selectCountdown);
+  const playback = useRoomStore(selectPlaybackConfig);
 
   if (!currentSong) {
     return (
@@ -97,6 +99,25 @@ export function NowPlaying() {
 
   const singerInfo = getSingerInfo(currentSong.added_by, sessions);
 
+  // While the server is parked waiting on a yt-dlp download, show progress
+  // instead of a silent "Paused" state — otherwise guests think it's broken.
+  const isDownloading =
+    !isPlaying &&
+    (currentSong.download_status === 'pending' || currentSong.download_status === 'downloading');
+  const downloadFailed = currentSong.download_status === 'failed';
+  const downloadProgress = Math.max(0, Math.min(100, currentSong.download_progress || 0));
+
+  // Player is on the holding screen with a song lined up (singer/admin mode,
+  // or inter-song countdown) — it's "up next", not "paused".
+  const isUpNext = player.idle && !isPlaying && !isDownloading && !downloadFailed;
+  const upNextStatus = countdown.active
+    ? `Starting in ${countdown.seconds_remaining}s`
+    : playback.mode === 'singer'
+      ? `Waiting for ${singerInfo.name} to start`
+      : playback.mode === 'admin'
+        ? 'Waiting for host'
+        : 'Starting soon';
+
   return (
     <div className="bg-matte-gray rounded-2xl overflow-hidden relative">
       {/* Animated gradient background */}
@@ -119,11 +140,32 @@ export function NowPlaying() {
             <div />
           )}
 
-          {/* Playing/Paused indicator */}
+          {/* Playing / Downloading / Failed / Paused indicator */}
           {isPlaying ? (
             <div className="flex items-center gap-2 bg-green-500/30 backdrop-blur-sm text-green-300 px-4 py-2 rounded-full text-sm font-semibold border border-green-500/30 shadow-lg shadow-green-500/20">
               <AudioBars isPlaying={true} size="sm" />
               Now Playing
+            </div>
+          ) : isDownloading ? (
+            <div className="flex items-center gap-2 bg-blue-500/20 backdrop-blur-sm text-blue-300 px-4 py-2 rounded-full text-sm font-semibold border border-blue-500/30">
+              <svg className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              Downloading {Math.round(downloadProgress)}%
+            </div>
+          ) : downloadFailed ? (
+            <div className="flex items-center gap-2 bg-red-500/20 backdrop-blur-sm text-red-300 px-4 py-2 rounded-full text-sm font-semibold border border-red-500/30">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M5.07 19h13.86a2 2 0 001.742-2.995l-6.93-12a2 2 0 00-3.464 0l-6.93 12A2 2 0 005.07 19z" />
+              </svg>
+              Download failed — skipping
+            </div>
+          ) : isUpNext ? (
+            <div className="flex items-center gap-2 bg-yellow-neon/20 backdrop-blur-sm text-yellow-neon px-4 py-2 rounded-full text-sm font-semibold border border-yellow-neon/30">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              {countdown.active ? `Starting in ${countdown.seconds_remaining}s` : 'Up Next'}
             </div>
           ) : (
             <div className="flex items-center gap-2 bg-yellow-neon/20 backdrop-blur-sm text-yellow-neon px-4 py-2 rounded-full text-sm font-semibold border border-yellow-neon/30">
@@ -167,7 +209,7 @@ export function NowPlaying() {
           <div className="flex-1 min-w-0">
             {/* Singer name - prominent */}
             <div className="flex items-center gap-2 mb-2">
-              <span className="text-gray-400 text-sm uppercase tracking-wider">On Stage</span>
+              <span className="text-gray-400 text-sm uppercase tracking-wider">{isUpNext ? 'Up Next' : 'On Stage'}</span>
               {isPlaying && <AudioBars isPlaying={true} size="sm" />}
             </div>
             <p className="text-2xl font-bold text-white truncate mb-3">{singerInfo.name}</p>
@@ -178,6 +220,24 @@ export function NowPlaying() {
                 {currentSong.title}
               </p>
               <p className="text-gray-400 truncate">{currentSong.artist}</p>
+
+              {isDownloading && (
+                <div className="mt-3">
+                  <div className="h-1.5 bg-matte-black/60 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-blue-400 to-cyan-300 transition-all duration-500 ease-out"
+                      style={{ width: `${downloadProgress}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-blue-300/80 mt-1.5">
+                    Downloading from YouTube… starting once the file is ready.
+                  </p>
+                </div>
+              )}
+
+              {isUpNext && (
+                <p className="text-xs text-yellow-neon/80 mt-2">{upNextStatus}</p>
+              )}
             </div>
           </div>
         </div>

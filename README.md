@@ -12,7 +12,6 @@
 <p align="center">
   <a href="#features">Features</a> •
   <a href="#how-it-works">How It Works</a> •
-  <a href="#screenshots">Screenshots</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#requirements">Requirements</a>
 </p>
@@ -85,39 +84,6 @@ SongMartyn transforms any computer with a TV into a professional karaoke setup. 
 5. **You control the party** from the admin panel
 
 ---
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="docs/screenshots/guest-home.png" width="280" alt="Guest Home Screen"><br>
-      <em>Guest Home Screen</em>
-    </td>
-    <td align="center">
-      <img src="docs/screenshots/admin-queue.png" width="280" alt="Admin Queue"><br>
-      <em>Admin Queue Management</em>
-    </td>
-    <td align="center">
-      <img src="docs/screenshots/admin-library.png" width="280" alt="Library Management"><br>
-      <em>Library Management</em>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="docs/screenshots/qr-code.png" width="280" alt="QR Code"><br>
-      <em>QR Code Join</em>
-    </td>
-    <td align="center">
-      <img src="docs/screenshots/user-settings.png" width="280" alt="User Settings"><br>
-      <em>User Settings & Avatar</em>
-    </td>
-    <td align="center">
-      <img src="docs/screenshots/now-playing.png" width="280" alt="Now Playing"><br>
-      <em>Now Playing View</em>
-    </td>
-  </tr>
-</table>
 
 ---
 

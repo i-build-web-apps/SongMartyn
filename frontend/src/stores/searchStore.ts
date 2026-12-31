@@ -76,6 +76,7 @@ interface SearchStore {
   youtubeResults: LibrarySong[];
   activeTab: SearchTab;
   isLoading: boolean;
+  searchError: boolean; // last search/YouTube fetch failed (network or non-2xx)
   isOpen: boolean;
 
   // Actions
@@ -105,6 +106,7 @@ export const useSearchStore = create<SearchStore>((set, get) => ({
   youtubeResults: [],
   activeTab: 'search',
   isLoading: false,
+  searchError: false,
   isOpen: false,
 
   setQuery: (query: string) => set({ query }),
@@ -128,18 +130,18 @@ export const useSearchStore = create<SearchStore>((set, get) => ({
       return;
     }
 
-    set({ isLoading: true });
+    set({ isLoading: true, searchError: false });
     try {
       const res = await fetch(`${API_BASE}/api/library/search?q=${encodeURIComponent(query)}`);
       if (res.ok) {
         const songs: LibrarySong[] = await res.json();
         set({ results: songs, isLoading: false });
       } else {
-        set({ results: [], isLoading: false });
+        set({ results: [], isLoading: false, searchError: true });
       }
     } catch (err) {
       console.error('Search failed:', err);
-      set({ results: [], isLoading: false });
+      set({ results: [], isLoading: false, searchError: true });
     }
   },
 
@@ -150,7 +152,7 @@ export const useSearchStore = create<SearchStore>((set, get) => ({
       return;
     }
 
-    set({ isLoading: true });
+    set({ isLoading: true, searchError: false });
     try {
       const res = await fetch(`${API_BASE}/api/youtube/search?q=${encodeURIComponent(query)}`);
       if (res.ok) {
@@ -158,11 +160,11 @@ export const useSearchStore = create<SearchStore>((set, get) => ({
         const songs = results.map(youtubeToSong);
         set({ youtubeResults: songs, isLoading: false });
       } else {
-        set({ youtubeResults: [], isLoading: false });
+        set({ youtubeResults: [], isLoading: false, searchError: true });
       }
     } catch (err) {
       console.error('YouTube search failed:', err);
-      set({ youtubeResults: [], isLoading: false });
+      set({ youtubeResults: [], isLoading: false, searchError: true });
     }
   },
 
@@ -254,11 +256,17 @@ export const useSearchStore = create<SearchStore>((set, get) => ({
   },
 
   closeSearch: () => {
-    set({ isOpen: false, query: '', results: [], youtubeResults: [] });
+    set({ isOpen: false, query: '', results: [], youtubeResults: [], searchError: false });
   },
 
   addToQueue: (song: LibrarySong, vocalAssist?: VocalAssistLevel) => {
     const roomStore = useRoomStore.getState();
+
+    // Don't claim success if the socket is down — the send would silently drop
+    if (!wsService.isConnected()) {
+      roomStore.addNotification('error', `Not connected — couldn't add "${song.title}". Try again in a moment.`);
+      return;
+    }
 
     // Check if song is already in the "up next" portion of the queue (not history)
     const upNextSongs = roomStore.queue.songs.slice(roomStore.queue.position);

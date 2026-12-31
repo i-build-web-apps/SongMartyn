@@ -11,6 +11,7 @@ import { MPVSetupModal } from '../components/MPVSetupModal';
 import { YtDlpSetupModal } from '../components/YtDlpSetupModal';
 import { buildAvatarUrl } from '../components/AvatarCreator';
 import { Footer } from '../components/Footer';
+import { StatusBar } from '../components/StatusBar';
 
 type AdminTab = 'clients' | 'queue' | 'library' | 'search-logs' | 'network' | 'diagnostics' | 'settings';
 
@@ -1683,6 +1684,7 @@ interface ServerSettings {
 }
 
 interface SystemInfo {
+  version: string;
   os: string;
   arch: string;
   hostname: string;
@@ -1704,6 +1706,209 @@ function formatBytes(bytes: number): string {
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
+// PlaybackHealthPanel shows live invariant status from the backend watchdog
+// and exposes manual recovery actions. Auto-refreshes every 3s while visible.
+interface HealthInvariantFE {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+interface WatchdogEventFE {
+  time: string;
+  kind: string;
+  action: string;
+  message: string;
+}
+interface PlaybackHealthData {
+  healthy: boolean;
+  invariants: HealthInvariantFE[];
+  snapshot: Record<string, unknown>;
+  events: WatchdogEventFE[];
+}
+
+function PlaybackHealthPanel({ getHeaders, apiBase }: { getHeaders: () => HeadersInit; apiBase: string }) {
+  const [data, setData] = useState<PlaybackHealthData | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const { activeHelp, openHelp, closeHelp } = useHelpModal();
+
+  const fetchHealth = async () => {
+    try {
+      const res = await fetch(`${apiBase}/api/admin/playback-health`, { headers: getHeaders() });
+      if (res.ok) setData(await res.json());
+    } catch (err) {
+      console.error('Failed to fetch playback health:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchHealth();
+    const id = setInterval(fetchHealth, 3000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const runRecovery = async (action: string, confirmMsg?: string) => {
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+    setBusy(action);
+    setActionMessage(null);
+    try {
+      const res = await fetch(`${apiBase}/api/admin/playback-recover`, {
+        method: 'POST',
+        headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const body = await res.json();
+      setActionMessage(res.ok ? `✓ ${body.message}` : `✗ ${body.message ?? 'Recovery failed'}`);
+      await fetchHealth();
+    } catch (err) {
+      setActionMessage(`✗ ${err instanceof Error ? err.message : 'Recovery failed'}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const friendlyNames: Record<string, string> = {
+    mpv_running: 'mpv process running',
+    no_playback_stall: 'No playback stall',
+    countdown_progressing: 'Countdown is progressing',
+    bgm_matches_state: 'BGM playing when it should',
+    idle_matches_queue: 'Idle state matches queue',
+  };
+
+  return (
+    <>
+    <div className="bg-matte-gray rounded-2xl overflow-hidden">
+      <div className="px-6 py-4 border-b border-white/5 flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+            Playback Health
+            {data && (
+              <span
+                className={`text-xs px-2 py-0.5 rounded-full ${
+                  data.healthy ? 'bg-green-500/20 text-green-300 border border-green-500/30' : 'bg-red-500/20 text-red-300 border border-red-500/30'
+                }`}
+              >
+                {data.healthy ? 'Healthy' : 'Issue detected'}
+              </span>
+            )}
+            <HelpButton onClick={() => openHelp('playbackHealth')} />
+          </h2>
+          <p className="text-sm text-gray-400">Live watchdog status, refreshes every 3s</p>
+        </div>
+        <button
+          onClick={fetchHealth}
+          className="px-3 py-1.5 text-xs font-medium text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-md transition-colors"
+        >
+          Refresh
+        </button>
+      </div>
+
+      <div className="p-6 space-y-4">
+        {/* Invariants */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          {data?.invariants.map((inv) => (
+            <div
+              key={inv.name}
+              className={`flex items-start gap-3 rounded-lg p-3 border ${
+                inv.ok ? 'bg-green-500/5 border-green-500/20' : 'bg-red-500/5 border-red-500/30'
+              }`}
+            >
+              <div
+                className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-sm font-bold ${
+                  inv.ok ? 'bg-green-500/20 text-green-300' : 'bg-red-500/20 text-red-300'
+                }`}
+              >
+                {inv.ok ? '✓' : '✗'}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className={`text-sm font-medium ${inv.ok ? 'text-gray-200' : 'text-red-200'}`}>
+                  {friendlyNames[inv.name] ?? inv.name}
+                </div>
+                {inv.detail && (
+                  <code className="block text-[11px] leading-snug text-gray-500 mt-0.5 font-mono truncate" title={inv.detail}>
+                    {inv.detail}
+                  </code>
+                )}
+              </div>
+            </div>
+          ))}
+          {!data && <div className="text-sm text-gray-500">Loading…</div>}
+        </div>
+
+        {/* Recovery actions */}
+        <div className="pt-3 border-t border-white/5">
+          <div className="text-xs uppercase tracking-wider text-gray-500 mb-2">Manual recovery</div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => runRecovery('kick')}
+              disabled={busy !== null}
+              className="px-4 py-2 text-sm font-medium text-gray-200 bg-white/5 hover:bg-white/10 rounded-md transition-colors disabled:opacity-40"
+              title="Re-load the current song in mpv — cheapest recovery, nothing is skipped"
+            >
+              {busy === 'kick' ? 'Retrying…' : 'Retry current song'}
+            </button>
+            <button
+              onClick={() => runRecovery('restart-mpv', 'Restart mpv? The current song will stop.')}
+              disabled={busy !== null}
+              className="px-4 py-2 text-sm font-medium text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-md transition-colors disabled:opacity-40"
+              title="Kill and restart the mpv process"
+            >
+              {busy === 'restart-mpv' ? 'Restarting…' : 'Restart mpv'}
+            </button>
+            <button
+              onClick={() => runRecovery('nuclear', 'Full reset will skip the current song, cancel any countdown and return the player to the holding screen. Continue?')}
+              disabled={busy !== null}
+              className="px-4 py-2 text-sm font-medium text-red-200 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md transition-colors disabled:opacity-40"
+              title="Skip current song, clear countdown, reset to idle and start BGM"
+            >
+              {busy === 'nuclear' ? 'Resetting…' : 'Full reset (stop everything)'}
+            </button>
+          </div>
+          {actionMessage && (
+            <div className={`mt-2 text-xs ${actionMessage.startsWith('✓') ? 'text-green-300' : 'text-red-300'}`}>
+              {actionMessage}
+            </div>
+          )}
+        </div>
+
+        {/* Recent events */}
+        {data && data.events.length > 0 && (
+          <div className="pt-3 border-t border-white/5">
+            <div className="text-xs uppercase tracking-wider text-gray-500 mb-2">Recent watchdog events ({data.events.length})</div>
+            <div className="max-h-48 overflow-y-auto space-y-1 font-mono text-[11px]">
+              {data.events.slice(0, 20).map((ev, idx) => (
+                <div key={idx} className="flex items-start gap-2 text-gray-400">
+                  <span className="text-gray-600 flex-shrink-0">{new Date(ev.time).toLocaleTimeString()}</span>
+                  <span
+                    className={`flex-shrink-0 px-1.5 rounded ${
+                      ev.action === 'soft'
+                        ? 'bg-cyan-500/20 text-cyan-300'
+                        : ev.action === 'hard'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : ev.action === 'nuclear'
+                            ? 'bg-red-500/20 text-red-300'
+                            : 'bg-gray-500/20 text-gray-400'
+                    }`}
+                  >
+                    {ev.action}
+                  </span>
+                  <span className="text-gray-300 flex-shrink-0">{ev.kind}</span>
+                  <span className="truncate">{ev.message}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+    {activeHelp && (
+      <HelpModal topic={activeHelp} isOpen={true} onClose={closeHelp} />
+    )}
+    </>
+  );
 }
 
 // Diagnostics Tab - System info, port checks, displays, firewall status
@@ -1773,6 +1978,9 @@ function DiagnosticsTab() {
 
   return (
     <div className="space-y-6">
+      {/* Playback Health — live watchdog status + manual recovery actions */}
+      <PlaybackHealthPanel getHeaders={getHeaders} apiBase={API_BASE} />
+
       {/* System Information */}
       <div className="bg-matte-gray rounded-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-white/5">
@@ -1842,7 +2050,7 @@ function DiagnosticsTab() {
             {/* Version Info */}
             <div className="flex justify-between text-sm">
               <span className="text-gray-400">Server Version</span>
-              <span className="text-white font-mono">0.1.0</span>
+              <span className="text-white font-mono">{systemInfo.version || 'unknown'}</span>
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-gray-400">Go Version</span>
@@ -2353,7 +2561,10 @@ function GeneralSettings() {
       {/* Background Music Settings */}
       <div className="bg-matte-gray rounded-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-white/5">
-          <h2 className="text-lg font-semibold text-white">Background Music</h2>
+          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+            Background Music
+            <HelpButton onClick={() => openHelp('backgroundMusic')} />
+          </h2>
           <p className="text-sm text-gray-400">Play music when the queue is empty</p>
         </div>
 
@@ -2600,7 +2811,7 @@ function GeneralSettings() {
                 </select>
                 <p className="text-xs text-gray-500 mt-1">
                   {availableDisplays.length === 0
-                    ? 'No displays detected. Check Network tab for diagnostics.'
+                    ? 'No displays detected. Check the Diagnostics tab.'
                     : `${availableDisplays.length} display(s) detected`}
                 </p>
               </div>
@@ -3645,6 +3856,8 @@ function AdminTabButton({ label, icon, active, onClick }: {
   return (
     <button
       onClick={onClick}
+      aria-label={label}
+      aria-current={active ? 'page' : undefined}
       className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
         active
           ? 'bg-yellow-neon text-indigo-deep'
@@ -3840,6 +4053,15 @@ export function Admin() {
     checkAuth().then(() => setIsLoading(false));
   }, [checkAuth]);
 
+  // On a fresh browser the first checkAuth runs before the WS handshake has
+  // created a session, so the backend has nothing to promote to admin. Re-run
+  // the check once `welcome` gives us a session key (it only changes when the
+  // key itself changes, so this does not loop).
+  const sessionMartynKey = useRoomStore((state) => state.session?.martyn_key);
+  useEffect(() => {
+    if (sessionMartynKey) checkAuth();
+  }, [sessionMartynKey, checkAuth]);
+
   // Get connection state from roomStore
   const isConnected = useRoomStore((state) => state.isConnected);
 
@@ -3851,6 +4073,46 @@ export function Admin() {
   const idle = useRoomStore(selectIdle);
   const bgmActive = useRoomStore(selectBgmActive);
   const bgmEnabled = useRoomStore(selectBgmEnabled);
+  const addNotification = useRoomStore((state) => state.addNotification);
+
+  // Preset selector — minimal state needed for the control bar. BGM volume +
+  // feature toggles live in REST endpoints (not the WS state stream), so we
+  // fetch them on mount and after applying a preset.
+  const adminToken = useAdminStore((state) => state.token);
+  const presetApiBase = window.location.origin;
+  const presetAuthHeaders = (): HeadersInit => {
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (adminToken) (headers as Record<string, string>)['Authorization'] = `Bearer ${adminToken}`;
+    return headers;
+  };
+  const [presetExpanded, setPresetExpanded] = useState(false);
+  const [presetApplying, setPresetApplying] = useState(false);
+  const [presetBgmVolume, setPresetBgmVolume] = useState<number>(40);
+  const [presetSingerOverlay, setPresetSingerOverlay] = useState<boolean>(false);
+  const [presetFairRotation, setPresetFairRotation] = useState<boolean>(false);
+  const presetFetch = async () => {
+    try {
+      const [bgmRes, settingsRes] = await Promise.all([
+        fetch(`${presetApiBase}/api/admin/bgm`, { headers: presetAuthHeaders() }),
+        fetch(`${presetApiBase}/api/admin/settings`, { headers: presetAuthHeaders() }),
+      ]);
+      if (bgmRes.ok) {
+        const b = await bgmRes.json();
+        if (typeof b.volume === 'number') setPresetBgmVolume(b.volume);
+      }
+      if (settingsRes.ok) {
+        const s = await settingsRes.json();
+        setPresetSingerOverlay(!!s.singer_name_overlay);
+        setPresetFairRotation(!!s.fair_rotation_enabled);
+      }
+    } catch (err) {
+      console.error('Preset fetch failed:', err);
+    }
+  };
+  useEffect(() => {
+    if (isAuthenticated) presetFetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated]);
 
   // Derived playback state
   const isPlaying = !idle || countdown.active;
@@ -3869,6 +4131,7 @@ export function Admin() {
 
   const handleStop = () => {
     if (!idle || countdown.active) {
+      if (!window.confirm('Stop and skip the current song?')) return;
       wsService.adminStop();
     }
   };
@@ -4003,6 +4266,9 @@ export function Admin() {
         </div>
       </header>
 
+      {/* Server notifications (WS errors, welcome, etc.) */}
+      <StatusBar />
+
       {/* Player Controls Bar */}
       <div className={`relative px-4 py-3 border-b border-white/10 overflow-hidden ${
         countdown.active
@@ -4114,6 +4380,7 @@ export function Admin() {
                     : 'bg-white/10 text-gray-400 hover:bg-white/20 hover:text-white'
                 }`}
                 title={bgmActive ? 'Stop Background Music' : 'Play Background Music'}
+                aria-label={bgmActive ? 'Stop Background Music' : 'Play Background Music'}
               >
                 <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                   <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" />
@@ -4126,8 +4393,10 @@ export function Admin() {
               <button
                 onClick={handleStartNow}
                 className="px-3 py-2 text-sm font-bold rounded-xl transition-all bg-gradient-to-r from-cyan-500 to-cyan-400 text-gray-900"
+                title="Skip the countdown and start the song immediately"
+                aria-label="Start now"
               >
-                Start
+                Start now
               </button>
             )}
 
@@ -4136,86 +4405,306 @@ export function Admin() {
               <button
                 onClick={handleStop}
                 className="flex items-center gap-1.5 px-4 py-2.5 bg-gradient-to-r from-yellow-neon to-amber-400 text-gray-900 font-bold rounded-xl transition-all shadow-lg shadow-yellow-500/30 hover:shadow-yellow-400/40 hover:scale-105 active:scale-95"
+                title="Stop and skip the current song"
+                aria-label="Stop and skip the current song"
               >
                 <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                   <path d="M6 6h12v12H6z" />
                 </svg>
-                <span className="hidden sm:inline">Stop</span>
+                <span className="hidden sm:inline">Stop &amp; skip</span>
               </button>
             ) : (
               <button
                 onClick={handlePlay}
                 disabled={queueSongs.length === 0}
                 className="flex items-center gap-1.5 px-4 py-2.5 bg-gradient-to-r from-cyan-500 to-cyan-400 text-gray-900 font-bold rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-lg shadow-cyan-500/30 hover:shadow-cyan-400/40 hover:scale-105 active:scale-95"
+                title="Starts the next song after the countdown"
+                aria-label="Play (countdown)"
               >
                 <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                   <path d="M8 5v14l11-7z" />
                 </svg>
-                <span className="hidden sm:inline">Play</span>
+                <span className="hidden sm:inline">Play (countdown)</span>
               </button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Playback Mode Controls */}
-      <div className="px-4 py-2 bg-matte-gray/50 border-b border-white/5">
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* Mode selector */}
-          <div className="flex rounded-lg overflow-hidden border border-white/10">
-            {(['singer', 'admin', 'autoplay'] as PlaybackMode[]).map((mode) => (
+      {/* Playback Mode Controls — preset selector with expandable options.
+          Preset values must stay in sync with playbackPresets in backend main.go. */}
+      {(() => {
+        const PRESETS = {
+          party: {
+            label: 'Party',
+            mode: 'autoplay' as PlaybackMode,
+            countdown_timer: 5,
+            autoplay_delay: 0,
+            bgm_volume: 40,
+            singer_name_overlay: false,
+            fair_rotation_enabled: false,
+            description: 'Hands-off. Autoplay with a short countdown, singer names off, everyone jumps in.',
+          },
+          kj: {
+            label: 'KJ',
+            mode: 'admin' as PlaybackMode,
+            countdown_timer: 15,
+            autoplay_delay: 0,
+            bgm_volume: 30,
+            singer_name_overlay: true,
+            fair_rotation_enabled: true,
+            description: 'Ceremony. Host presses play for each song, singers announced, fair rotation on.',
+          },
+        } as const;
+
+        const currentValues = {
+          mode: playbackConfig.mode,
+          countdown_timer: playbackConfig.countdown_timer,
+          autoplay_delay: playbackConfig.autoplay_delay,
+          bgm_volume: presetBgmVolume,
+          singer_name_overlay: presetSingerOverlay,
+          fair_rotation_enabled: presetFairRotation,
+        };
+        const detectPreset = (): 'party' | 'kj' | 'custom' => {
+          for (const key of ['party', 'kj'] as const) {
+            const p = PRESETS[key];
+            if (
+              p.mode === currentValues.mode &&
+              p.countdown_timer === currentValues.countdown_timer &&
+              p.autoplay_delay === currentValues.autoplay_delay &&
+              p.bgm_volume === currentValues.bgm_volume &&
+              p.singer_name_overlay === currentValues.singer_name_overlay &&
+              p.fair_rotation_enabled === currentValues.fair_rotation_enabled
+            ) {
+              return key;
+            }
+          }
+          return 'custom';
+        };
+        const activePreset = detectPreset();
+        const summary =
+          activePreset === 'custom'
+            ? `${currentValues.mode} · ${currentValues.countdown_timer}s countdown · BGM ${currentValues.bgm_volume}%`
+            : PRESETS[activePreset].description;
+
+        const applyPreset = async (name: 'party' | 'kj') => {
+          setPresetApplying(true);
+          try {
+            const res = await fetch(`${presetApiBase}/api/admin/preset`, {
+              method: 'POST',
+              headers: presetAuthHeaders(),
+              body: JSON.stringify({ name }),
+            });
+            if (res.ok) {
+              await presetFetch();
+            } else {
+              const body = await res.json().catch(() => null);
+              addNotification('error', `Could not apply ${PRESETS[name].label} preset: ${body?.error ?? body?.message ?? `HTTP ${res.status}`}`);
+            }
+          } catch (err) {
+            addNotification('error', `Could not apply ${PRESETS[name].label} preset: ${err instanceof Error ? err.message : 'network error'}`);
+          } finally {
+            setPresetApplying(false);
+          }
+        };
+
+        // Toggle a feature setting through /api/admin/settings. We need to
+        // round-trip the full settings payload, so we GET-then-POST.
+        const toggleFeature = async (field: 'singer_name_overlay' | 'fair_rotation_enabled') => {
+          try {
+            const cur = await fetch(`${presetApiBase}/api/admin/settings`, { headers: presetAuthHeaders() }).then((r) =>
+              r.ok ? r.json() : null,
+            );
+            if (!cur) return;
+            const updated = { ...cur, [field]: !cur[field] };
+            await fetch(`${presetApiBase}/api/admin/settings`, {
+              method: 'POST',
+              headers: presetAuthHeaders(),
+              body: JSON.stringify(updated),
+            });
+            await presetFetch();
+          } catch (err) {
+            console.error('toggleFeature failed:', err);
+          }
+        };
+
+        // BGM volume change is local-first for snappiness; persists on release.
+        const persistBgmVolume = async () => {
+          try {
+            const cur = await fetch(`${presetApiBase}/api/admin/bgm`, { headers: presetAuthHeaders() }).then((r) =>
+              r.ok ? r.json() : null,
+            );
+            if (!cur) return;
+            await fetch(`${presetApiBase}/api/admin/bgm`, {
+              method: 'POST',
+              headers: presetAuthHeaders(),
+              body: JSON.stringify({ ...cur, volume: presetBgmVolume }),
+            });
+          } catch (err) {
+            console.error('persistBgmVolume failed:', err);
+          }
+        };
+
+        return (
+          <div className="px-4 py-2.5 bg-matte-gray/50 border-b border-white/5">
+            {/* Preset row */}
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex rounded-lg overflow-hidden border border-white/10">
+                <button
+                  onClick={() => applyPreset('party')}
+                  disabled={presetApplying}
+                  className={`px-4 py-2 text-sm font-semibold transition-colors ${
+                    activePreset === 'party'
+                      ? 'bg-cyan-500 text-gray-900 shadow-inner'
+                      : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  title={PRESETS.party.description}
+                >
+                  Party
+                </button>
+                <button
+                  onClick={() => applyPreset('kj')}
+                  disabled={presetApplying}
+                  className={`px-4 py-2 text-sm font-semibold transition-colors border-l border-white/10 ${
+                    activePreset === 'kj'
+                      ? 'bg-amber-500 text-gray-900 shadow-inner'
+                      : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  title={PRESETS.kj.description}
+                >
+                  KJ
+                </button>
+                {activePreset === 'custom' && (
+                  <div className="px-4 py-2 text-sm font-semibold bg-purple-500 text-white border-l border-white/10">
+                    Custom
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0 hidden md:block text-xs text-gray-400 truncate">{summary}</div>
+
               <button
-                key={mode}
-                onClick={() => wsService.setPlaybackConfig({ ...playbackConfig, mode })}
-                className={`px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
-                  playbackConfig.mode === mode
-                    ? mode === 'singer'
-                      ? 'bg-purple-500 text-white'
-                      : mode === 'autoplay'
-                        ? 'bg-cyan-500 text-gray-900'
-                        : 'bg-amber-500 text-gray-900'
-                    : 'bg-white/5 text-gray-400 hover:bg-white/10 hover:text-white'
-                }`}
+                onClick={() => setPresetExpanded((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-md transition-colors"
               >
-                {mode}
+                Options
+                <svg
+                  className={`w-3 h-3 transition-transform ${presetExpanded ? 'rotate-180' : ''}`}
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
               </button>
-            ))}
-          </div>
 
-          {/* Timer */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-gray-500">Timer</span>
-            <select
-              value={playbackConfig.countdown_timer}
-              onChange={(e) => wsService.setPlaybackConfig({ ...playbackConfig, countdown_timer: Number(e.target.value) })}
-              className="bg-white/5 border border-white/10 rounded-md px-2 py-1 text-xs text-gray-300 focus:outline-none focus:border-white/20"
-            >
-              {[5, 10, 15, 20, 30].map((v) => (
-                <option key={v} value={v}>{v}s</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Delay - only in autoplay mode */}
-          {playbackConfig.mode === 'autoplay' && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs text-gray-500">Delay</span>
-              <select
-                value={playbackConfig.autoplay_delay}
-                onChange={(e) => wsService.setPlaybackConfig({ ...playbackConfig, autoplay_delay: Number(e.target.value) })}
-                className="bg-white/5 border border-white/10 rounded-md px-2 py-1 text-xs text-gray-300 focus:outline-none focus:border-white/20"
-              >
-                {[0, 3, 5, 10, 15].map((v) => (
-                  <option key={v} value={v}>{v}s</option>
-                ))}
-              </select>
+              <HelpButton onClick={() => openHelp('playbackPresets')} />
             </div>
-          )}
 
-          {/* Help button */}
-          <HelpButton onClick={() => openHelp('playbackMode')} />
-        </div>
-      </div>
+            {/* Expanded options */}
+            {presetExpanded && (
+              <div className="mt-3 pt-3 border-t border-white/5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {/* Playback mode */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-gray-500 flex items-center gap-1">
+                    Playback mode
+                    <HelpButton onClick={() => openHelp('playbackMode')} className="!p-0.5" />
+                  </span>
+                  <div className="flex rounded-md overflow-hidden border border-white/10">
+                    {(['singer', 'admin', 'autoplay'] as PlaybackMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        onClick={() => wsService.setPlaybackConfig({ ...playbackConfig, mode })}
+                        className={`flex-1 px-2 py-1.5 text-xs font-medium capitalize transition-colors ${
+                          playbackConfig.mode === mode
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/5 text-gray-400 hover:bg-white/10'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Countdown timer */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-gray-500">Countdown</span>
+                  <select
+                    value={playbackConfig.countdown_timer}
+                    onChange={(e) => wsService.setPlaybackConfig({ ...playbackConfig, countdown_timer: Number(e.target.value) })}
+                    className="bg-white/5 border border-white/10 rounded-md px-2 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-white/20"
+                  >
+                    {[5, 10, 15, 20, 30].map((v) => (
+                      <option key={v} value={v}>{v}s</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Autoplay delay */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-gray-500">
+                    Autoplay delay{playbackConfig.mode !== 'autoplay' && ' (autoplay mode only)'}
+                  </span>
+                  <select
+                    value={playbackConfig.autoplay_delay}
+                    disabled={playbackConfig.mode !== 'autoplay'}
+                    onChange={(e) => wsService.setPlaybackConfig({ ...playbackConfig, autoplay_delay: Number(e.target.value) })}
+                    className="bg-white/5 border border-white/10 rounded-md px-2 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-white/20 disabled:opacity-40"
+                  >
+                    {[0, 3, 5, 10, 15].map((v) => (
+                      <option key={v} value={v}>{v}s</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* BGM volume */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-gray-500">BGM volume · {presetBgmVolume}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={presetBgmVolume}
+                    onChange={(e) => setPresetBgmVolume(parseInt(e.target.value))}
+                    onMouseUp={persistBgmVolume}
+                    onTouchEnd={persistBgmVolume}
+                    className="w-full accent-cyan-400"
+                  />
+                </div>
+
+                {/* Singer name overlay */}
+                <div className="flex items-center justify-between gap-2 bg-white/5 rounded-md px-3 py-2">
+                  <div className="flex flex-col">
+                    <span className="text-xs text-gray-200 font-medium">Singer name overlay</span>
+                    <span className="text-[10px] text-gray-500">Show singer name at song start</span>
+                  </div>
+                  <button
+                    onClick={() => toggleFeature('singer_name_overlay')}
+                    className={`relative w-10 h-6 rounded-full transition-colors flex-shrink-0 ${presetSingerOverlay ? 'bg-yellow-neon' : 'bg-gray-600'}`}
+                  >
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-transform ${presetSingerOverlay ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                {/* Fair rotation */}
+                <div className="flex items-center justify-between gap-2 bg-white/5 rounded-md px-3 py-2">
+                  <div className="flex flex-col">
+                    <span className="text-xs text-gray-200 font-medium">Fair rotation</span>
+                    <span className="text-[10px] text-gray-500">Round-robin across singers</span>
+                  </div>
+                  <button
+                    onClick={() => toggleFeature('fair_rotation_enabled')}
+                    className={`relative w-10 h-6 rounded-full transition-colors flex-shrink-0 ${presetFairRotation ? 'bg-yellow-neon' : 'bg-gray-600'}`}
+                  >
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-transform ${presetFairRotation ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Tab Navigation */}
       <nav className="px-6 py-3 bg-matte-gray/30 border-b border-white/5">

@@ -398,7 +398,7 @@ func (g *Generator) drawFilmCountdown(dc *gg.Context, seconds int) {
 	// Tick marks around the circle (like a clock face)
 	numTicks := 24
 	for i := 0; i < numTicks; i++ {
-		angle := float64(i) * 2 * math.Pi / float64(numTicks) - math.Pi/2
+		angle := float64(i)*2*math.Pi/float64(numTicks) - math.Pi/2
 		tickOuter := radius - 2
 		tickInner := radius - 18
 		if i%6 == 0 {

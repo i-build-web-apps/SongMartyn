@@ -186,6 +186,7 @@ export function Search() {
     youtubeResults,
     activeTab,
     isLoading,
+    searchError,
     isOpen,
     setQuery,
     setActiveTab,
@@ -268,6 +269,8 @@ export function Search() {
     activeTab === 'youtube' ? youtubeResults : [];
 
   const handleSelectSong = (song: LibrarySong) => {
+    // Drop the iOS keyboard before the confirm modal opens
+    inputRef.current?.blur();
     setSelectedSong(song);
   };
 
@@ -280,6 +283,9 @@ export function Search() {
   };
 
   const getEmptyMessage = () => {
+    if (searchError && query && (activeTab === 'search' || activeTab === 'youtube')) {
+      return "Couldn't reach the server — check your connection and try again";
+    }
     if (activeTab === 'search' && !query) return 'Start typing to search your library...';
     if (activeTab === 'search' && query) return 'No songs found in library';
     if (activeTab === 'popular') return 'No popular songs yet';

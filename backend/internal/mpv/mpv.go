@@ -165,6 +165,7 @@ func (c *Controller) tryReconnect() bool {
 	log.Printf("[MPV] Successfully reconnected to existing MPV instance")
 	c.conn = conn
 	c.adopted = true
+	go c.watchConnection(conn)
 
 	// Start event listener for adopted instance
 	go c.listenEvents()
@@ -457,11 +458,26 @@ func (c *Controller) Start() error {
 		return fmt.Errorf("failed to connect to mpv IPC: %w", err)
 	}
 	c.conn = conn
+	go c.watchConnection(conn)
 
 	// Start event listener
 	go c.listenEvents()
 
 	return nil
+}
+
+// watchConnection blocks until the IPC connection closes (mpv exited/crashed,
+// or Stop() was called) and clears c.conn if it is still the active connection,
+// so IsRunning() reports false and callers can restart mpv.
+func (c *Controller) watchConnection(conn *mpvipc.Connection) {
+	conn.WaitUntilClosed()
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.mu.Unlock()
+	c.stopPlaybackMonitor()
+	log.Printf("[MPV] connection closed (mpv exited?)")
 }
 
 // Stop terminates the mpv process
@@ -514,11 +530,14 @@ func (c *Controller) StopPlayback() error {
 func (c *Controller) IsRunning() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.conn == nil || c.conn.IsClosed() {
+		return false
+	}
 	// For adopted instances, we may not have cmd but still have conn
 	if c.adopted {
-		return c.conn != nil
+		return true
 	}
-	return c.conn != nil && c.cmd != nil && c.cmd.Process != nil
+	return c.cmd != nil && c.cmd.Process != nil
 }
 
 // Restart restarts the mpv process
@@ -587,6 +606,8 @@ func (c *Controller) LoadFile(path string) error {
 	if err != nil {
 		log.Printf("[MPV] LoadFile mpv command failed: %v", err)
 	} else {
+		// --keep-open leaves pause=true after EOF and it survives loadfile
+		c.conn.Set("pause", false)
 		log.Printf("[MPV] LoadFile success: %s", filepath.Base(path))
 	}
 	return err
@@ -611,6 +632,10 @@ func (c *Controller) LoadImage(path string) error {
 
 	// Then load the image
 	_, err := c.conn.Call("loadfile", path, "replace")
+	if err == nil {
+		// --keep-open leaves pause=true after EOF and it survives loadfile
+		c.conn.Set("pause", false)
+	}
 	return err
 }
 
@@ -639,6 +664,8 @@ func (c *Controller) LoadBGMWithImage(imagePath, audioURL string, targetVolume f
 		log.Printf("[MPV] Failed to load image: %v", err)
 		return err
 	}
+	// --keep-open leaves pause=true after EOF and it survives loadfile
+	c.conn.Set("pause", false)
 
 	c.mu.Unlock()
 
@@ -731,6 +758,9 @@ func (c *Controller) StopBGMWithFade(fadeDuration time.Duration) error {
 	// Stop playback after fade completes
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.conn == nil {
+		return fmt.Errorf("mpv not connected")
+	}
 	_, err = c.conn.Call("stop")
 	return err
 }
@@ -821,6 +851,8 @@ func (c *Controller) LoadCDG(cdgPath, audioPath string) error {
 		log.Printf("[MPV] LoadCDG mpv loadfile failed: %v", err)
 		return fmt.Errorf("failed to load CDG+audio: %w", err)
 	}
+	// --keep-open leaves pause=true after EOF and it survives loadfile
+	c.conn.Set("pause", false)
 	log.Printf("[MPV] LoadCDG: cdg=%s loaded as primary, audio=%s via audio-files property",
 		filepath.Base(cdgPath), filepath.Base(audioPath))
 	c.mu.Unlock()
@@ -1137,6 +1169,10 @@ func (c *Controller) SetVocalMix(instrumentalPath, vocalPath string, vocalGain f
 		c.conn.Set("lavfi-complex", filter)
 		_, err = c.conn.Call("loadfile", instrumentalPath, "replace")
 	}
+	if err == nil {
+		// --keep-open leaves pause=true after EOF and it survives loadfile
+		c.conn.Set("pause", false)
+	}
 	c.mu.Unlock()
 
 	if err != nil {
@@ -1174,6 +1210,7 @@ func (c *Controller) StartPlaybackMonitor() {
 
 	c.mu.Lock()
 	c.stopMonitor = make(chan struct{})
+	stopChan := c.stopMonitor
 	c.lastPosition = 0
 	c.mu.Unlock()
 
@@ -1181,8 +1218,15 @@ func (c *Controller) StartPlaybackMonitor() {
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 
-		// Wait a moment for MPV to load the file and report duration
-		time.Sleep(1 * time.Second)
+		// Wait a moment for MPV to load the file and report duration.
+		// Bail out if the monitor is stopped during this wait so we don't
+		// become a zombie polling forever on a stale channel.
+		select {
+		case <-stopChan:
+			log.Println("[MPV Monitor] Stopped during initial wait")
+			return
+		case <-time.After(1 * time.Second):
+		}
 
 		// Get initial duration and verify playback state
 		c.mu.Lock()
@@ -1212,7 +1256,6 @@ func (c *Controller) StartPlaybackMonitor() {
 				log.Printf("[MPV Monitor] Idle-active: %v", idle)
 			}
 		}
-		stopChan := c.stopMonitor
 		c.mu.Unlock()
 
 		// Track how many poll cycles we've seen with no valid playback
@@ -1238,6 +1281,8 @@ func (c *Controller) StartPlaybackMonitor() {
 				var position float64
 				var duration float64
 				var paused bool
+				var eofReached bool
+				var idleActive bool
 
 				if pos, err := c.conn.Get("time-pos"); err == nil && pos != nil {
 					if f, ok := pos.(float64); ok {
@@ -1252,6 +1297,16 @@ func (c *Controller) StartPlaybackMonitor() {
 				if p, err := c.conn.Get("pause"); err == nil && p != nil {
 					if b, ok := p.(bool); ok {
 						paused = b
+					}
+				}
+				if e, err := c.conn.Get("eof-reached"); err == nil && e != nil {
+					if b, ok := e.(bool); ok {
+						eofReached = b
+					}
+				}
+				if i, err := c.conn.Get("idle-active"); err == nil && i != nil {
+					if b, ok := i.(bool); ok {
+						idleActive = b
 					}
 				}
 
@@ -1270,9 +1325,13 @@ func (c *Controller) StartPlaybackMonitor() {
 				// This catches cases where mpv accepted the IPC command but couldn't play the file
 				// (e.g. corrupt files, unsupported formats, or edge cases not caught by end-file event)
 				if noPlaybackCycles >= 0 && duration == 0 && position == 0 {
-					noPlaybackCycles++
-					// 10 cycles * 500ms = 5 seconds with no playback progress
-					if noPlaybackCycles >= 10 {
+					// Paused ticks don't count unless mpv is genuinely idle (nothing loaded)
+					if !paused || idleActive {
+						noPlaybackCycles++
+					}
+					// 40 cycles * 500ms = 20 seconds with no playback progress
+					// (large files on network drives can take a while to open)
+					if noPlaybackCycles >= 40 {
 						log.Printf("[MPV Monitor] Song failed to load - no playback after %d polls, treating as failed", noPlaybackCycles)
 						c.mu.Lock()
 						c.playingSong = false
@@ -1291,6 +1350,20 @@ func (c *Controller) StartPlaybackMonitor() {
 				// Log position every 10 seconds for debugging
 				if int(position)%10 == 0 && position > 0 && int(position) != int(lastPos) {
 					log.Printf("[MPV Monitor] Position: %.1f / %.1f (paused: %v)", position, duration, paused)
+				}
+
+				// Detect song end via mpv's own EOF flag (--keep-open pauses at EOF).
+				// Catches files whose duration metadata exceeds the real content.
+				if eofReached && position > 0 {
+					log.Printf("[MPV Monitor] Song ended (eof-reached, position: %.1f, duration: %.1f)", position, duration)
+					c.mu.Lock()
+					c.playingSong = false
+					c.mu.Unlock()
+					c.stopPlaybackMonitor()
+					if c.onTrackEnd != nil {
+						c.onTrackEnd()
+					}
+					return
 				}
 
 				// Detect song end: position near duration OR position reset (looped)

@@ -44,6 +44,9 @@ type Downloader struct {
 
 var progressRegex = regexp.MustCompile(`\[download\]\s+([\d.]+)%`)
 
+// fragmentRegex matches yt-dlp per-format intermediates like ID.f137.mp4
+var fragmentRegex = regexp.MustCompile(`\.f\d+\.`)
+
 // CheckInstalled checks if yt-dlp is available and returns its version
 func CheckInstalled() (string, error) {
 	out, err := exec.Command("yt-dlp", "--version").Output()
@@ -249,25 +252,44 @@ func (d *Downloader) setFailed(videoID string, errMsg string) {
 	d.setState(videoID, StatusFailed, 0, errMsg)
 }
 
-// findCachedFile looks for a downloaded file matching the video ID
+// findCachedFile looks for a downloaded file matching the video ID.
+// Only final outputs named exactly "<ID>.<ext>" are accepted; yt-dlp
+// intermediates (ID.f137.mp4, ID.temp.mp4, *.part, *.ytdl) are rejected.
 func (d *Downloader) findCachedFile(videoID string) string {
 	pattern := filepath.Join(d.cacheDir, videoID+".*")
 	matches, err := filepath.Glob(pattern)
 	if err != nil || len(matches) == 0 {
 		return ""
 	}
-	// Prefer .mp4, fall back to first match
+	finalName := regexp.MustCompile(`^` + regexp.QuoteMeta(videoID) + `\.[A-Za-z0-9]+$`)
+	var candidates []string
 	for _, m := range matches {
+		name := filepath.Base(m)
+		if !finalName.MatchString(name) {
+			continue
+		}
+		if fragmentRegex.MatchString(name) || strings.Contains(name, ".temp.") ||
+			strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".ytdl") {
+			continue
+		}
+		candidates = append(candidates, m)
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	// Prefer .mp4, fall back to first match
+	for _, m := range candidates {
 		if strings.HasSuffix(m, ".mp4") {
 			return m
 		}
 	}
-	// Skip partial downloads
-	for _, m := range matches {
-		if strings.HasSuffix(m, ".part") || strings.HasSuffix(m, ".ytdl") {
-			continue
-		}
-		return m
-	}
-	return ""
+	return candidates[0]
+}
+
+// Invalidate drops the in-memory state for a video so the next GetState /
+// StartDownload re-checks the cache and re-downloads if the file is gone.
+func (d *Downloader) Invalidate(videoID string) {
+	d.mu.Lock()
+	delete(d.states, videoID)
+	d.mu.Unlock()
 }

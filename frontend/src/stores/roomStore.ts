@@ -25,6 +25,8 @@ interface RoomStore {
   isConnecting: boolean;
   isBlocked: boolean;
   blockReason: string;
+  isKicked: boolean;
+  kickedReason: string | null;
 
   // Session (The Martyn Handshake)
   session: Session | null;
@@ -51,6 +53,7 @@ interface RoomStore {
   setConnected: (connected: boolean) => void;
   setConnecting: (connecting: boolean) => void;
   setBlocked: (blocked: boolean, reason?: string) => void;
+  setKicked: (kicked: boolean, reason?: string | null) => void;
   setSession: (session: Session) => void;
   updateState: (state: RoomState) => void;
   updatePlayer: (player: Partial<PlayerState>) => void;
@@ -97,6 +100,8 @@ export const useRoomStore = create<RoomStore>((set) => ({
   isConnecting: false,
   isBlocked: false,
   blockReason: '',
+  isKicked: false,
+  kickedReason: null,
   session: null,
   player: initialPlayerState,
   queue: initialQueueState,
@@ -112,6 +117,8 @@ export const useRoomStore = create<RoomStore>((set) => ({
 
   setBlocked: (blocked, reason = '') => set({ isBlocked: blocked, blockReason: reason }),
 
+  setKicked: (kicked, reason = null) => set({ isKicked: kicked, kickedReason: kicked ? reason : null }),
+
   setSession: (session) => set({ session }),
 
   updateState: (state) =>
@@ -122,7 +129,8 @@ export const useRoomStore = create<RoomStore>((set) => ({
         queue.songs = [];
       }
 
-      // Sync the user's session with server state (e.g., when admin sets AFK, favorites change)
+      // Sync the user's session with server state (e.g., when admin sets AFK,
+      // renames/locks the name, changes avatar, or favorites change)
       let updatedSession = currentState.session;
       if (currentState.session) {
         const serverSession = sessions.find(
@@ -133,6 +141,9 @@ export const useRoomStore = create<RoomStore>((set) => ({
             ...currentState.session,
             is_afk: serverSession.is_afk,
             is_admin: serverSession.is_admin,
+            display_name: serverSession.display_name || currentState.session.display_name,
+            name_locked: serverSession.name_locked,
+            avatar_config: serverSession.avatar_config ?? currentState.session.avatar_config,
             favorites: serverSession.favorites ?? currentState.session.favorites,
           };
         }

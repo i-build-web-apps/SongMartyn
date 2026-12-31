@@ -32,12 +32,12 @@ builds:
 
 archives:
   - id: songmartyn
-    builds:
+    ids:
       - songmartyn
     name_template: "songmartyn_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 checksum:
   name_template: "checksums.txt"

@@ -218,7 +218,7 @@ Downloads are stored in the \`youtube-cache\` folder inside your data directory.
     sections: [
       {
         heading: 'Singer Mode',
-        content: `In Singer mode, when it's someone's turn, they get a "Start Your Song" button on their phone. If they don't press it within the countdown timer, the song starts automatically.
+        content: `In Singer mode, when it's someone's turn, a "Start Your Song!" button appears on their phone in the Queue screen. Pressing it starts the song immediately. If they don't press it, the countdown runs anyway and the song starts automatically when it reaches zero.
 
 This is great for parties where singers want a moment to get ready before their song begins.`,
       },
@@ -247,6 +247,99 @@ You can add an extra delay before the countdown begins using the Delay setting �
         content: `Only available in Autoplay mode. This adds extra seconds of pause between songs BEFORE the countdown begins.
 
 For example, with a 5s delay and 10s timer: song ends → 5 seconds of holding screen → 10 second countdown → next song plays.`,
+      },
+    ],
+  },
+
+  playbackPresets: {
+    title: 'Playback Presets',
+    sections: [
+      {
+        heading: 'What is this?',
+        content: `The preset bar is a one-click way to set up how the night runs. Each preset sets the playback mode, countdown length, background music volume, singer name overlay and fair rotation together. If you change any one of those by hand the bar shows **Custom**.`,
+      },
+      {
+        heading: 'Party',
+        content: `Hands-off. Songs autoplay back-to-back with a short 5 second countdown, singer names are not announced on screen, background music sits at 40% between songs and fair rotation is off, so whoever queues first sings first.`,
+      },
+      {
+        heading: 'KJ (Karaoke Jockey: host controls every start)',
+        content: `Ceremony mode for a hosted show. Playback mode is set to Admin so the host presses Play for every song, the countdown is 15 seconds to give the singer time to walk up, singer names are shown on the TV at song start, background music is quieter at 30% and fair rotation is on so everyone gets a turn.`,
+      },
+      {
+        heading: 'Custom',
+        content: `Shown automatically when the live settings don't exactly match Party or KJ. Open **Options** to adjust each setting individually:
+
+- **Playback mode and Countdown**: see the help button next to "Playback mode" for how Singer, Admin and Autoplay differ
+- **BGM volume**: how loud background music plays on the holding screen (0 to 100%). Saved when you release the slider
+- **Singer name overlay**: shows the singer's display name on the TV when their song starts
+- **Fair rotation**: orders the queue round-robin across singers so one person can't queue ten songs in a row
+
+Toggles and the volume slider save immediately. If a change fails you'll see a red notification under the header.`,
+      },
+    ],
+  },
+
+  playbackHealth: {
+    title: 'Playback Health',
+    sections: [
+      {
+        heading: 'What is this?',
+        content: `A live view of the backend playback watchdog. Every 5 seconds the server checks a set of invariants (things that should always be true) and, if one fails, applies the smallest fix that should get the show moving again. This panel shows those checks, the recent automatic actions, and gives you manual recovery buttons for when the automatic fix isn't enough.
+
+A green **Healthy** badge means every check passed on the last tick. **Issue detected** means at least one failed; the failing row is highlighted red and the watchdog is already trying to fix it.`,
+      },
+      {
+        heading: 'The invariants',
+        content: `
+- **mpv process running**: the video player process is alive. If not, the watchdog restarts it and re-loads the current song (or the holding screen)
+- **No playback stall**: a song is current and the player isn't idle, but nothing is actually playing and no countdown or YouTube download is in progress. The watchdog re-loads the current song
+- **Countdown is progressing**: the "starting soon" countdown is ticking down. If the same number is seen for more than 15 seconds the watchdog cancels it and starts the song
+- **BGM playing when it should**: background music is enabled, the player is on the holding screen, but nothing is playing. The watchdog starts BGM
+- **Idle state matches queue**: the queue is empty but the player still thinks a song is active. The watchdog resets to the holding screen
+
+The small grey text under each row is the raw diagnostic snapshot (for example \`current=true idle=false playing=false\`). It's there for troubleshooting and is safe to ignore when everything is green.`,
+      },
+      {
+        heading: 'Manual recovery',
+        content: `Use these in order, least drastic first:
+
+1. **Retry current song**: re-loads the current song into mpv. Nothing is skipped and nobody loses their turn. Try this first if the screen is frozen or silent.
+2. **Restart mpv**: kills and relaunches the video player, then shows the holding screen and starts background music. Whatever was playing stops; press Play to continue from the current queue position.
+3. **Full reset (stop everything)**: cancels any countdown or pending download, skips the current song, stops mpv playback and returns to the holding screen with background music. Use this only when the player is wedged and the other two didn't help. The skipped singer will need to re-queue.
+
+Each action logs an event in the "Recent watchdog events" list so you can see what the system did and when. Events tagged **soft** were gentle fixes, **hard** restarted mpv or cancelled a countdown, and **nuclear** reset the whole player.`,
+      },
+    ],
+  },
+
+  backgroundMusic: {
+    title: 'Background Music',
+    sections: [
+      {
+        heading: 'What is this?',
+        content: `Background music (BGM) plays on the holding screen whenever the queue is empty or between songs, so the room is never silent. It streams from an internet radio (Icecast / SHOUTcast style) URL, so the server computer needs an internet connection for it to work.`,
+      },
+      {
+        heading: 'Setting it up',
+        content: `
+1. Turn on **Enable Background Music**
+2. Either paste a stream URL (usually ending in \`.mp3\`, \`.aac\` or \`/stream\`) or press **Find Streams** to pick from a list of popular free stations such as SomaFM and Radio Paradise
+3. Set the **BGM Volume**. 30 to 40% is a good starting point so it sits under conversation
+4. Press **Save BGM Settings**
+
+The volume can also be changed quickly from the preset bar at the top of the admin page. The music note button in the player controls starts or stops BGM while the player is idle.`,
+        links: [
+          { label: 'SomaFM', url: 'https://somafm.com/' },
+          { label: 'Radio Paradise', url: 'https://radioparadise.com/' },
+        ],
+      },
+      {
+        heading: 'Troubleshooting',
+        content: `
+- **No sound on the holding screen**: check the server has internet access and the stream URL plays in a normal browser or media player
+- **"BGM playing when it should" is red in Diagnostics**: the watchdog could not start the stream; try a different station
+- **Music keeps playing over a song**: BGM is stopped automatically when a countdown or song begins. If it isn't, use Restart mpv in the Diagnostics tab`,
       },
     ],
   },

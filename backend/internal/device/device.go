@@ -7,10 +7,10 @@ import (
 
 // DeviceInfo contains parsed device information
 type DeviceInfo struct {
-	Name     string // Friendly name like "iPhone" or "Windows PC"
-	Type     string // "mobile", "tablet", "desktop", "unknown"
-	OS       string // "iOS", "Android", "Windows", "macOS", "Linux"
-	Browser  string // "Safari", "Chrome", "Firefox", etc.
+	Name    string // Friendly name like "iPhone" or "Windows PC"
+	Type    string // "mobile", "tablet", "desktop", "unknown"
+	OS      string // "iOS", "Android", "Windows", "macOS", "Linux"
+	Browser string // "Safari", "Chrome", "Firefox", etc.
 }
 
 // ParseUserAgent extracts device information from a User-Agent string

@@ -14,7 +14,7 @@ import (
 // Manager handles admin authentication and authorization
 type Manager struct {
 	pin           string
-	localhostOnly bool // If true, only localhost can access admin
+	localhostOnly bool                 // If true, only localhost can access admin
 	tokens        map[string]tokenInfo // token -> info
 	mu            sync.RWMutex
 	tokenExpiry   time.Duration
